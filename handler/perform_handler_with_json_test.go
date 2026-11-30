@@ -180,4 +180,63 @@ var _ = Describe("PerformHandlerWithJSON", func() {
 			Expect(string(respBytes)).NotTo(ContainSubstring("...[truncated]..."))
 		})
 	})
+
+	Context("when a value response exceeds the size limit", func() {
+		const maxLen = 1024
+		perform := func(value interface{}, limit int) string {
+			respBytes, _, err := PerformHandlerWithJSON(
+				[]byte(`{"method":"big","arguments":[],"reply_to":"fake-reply"}`),
+				func(req Request) Response { return NewValueResponse(value) },
+				limit,
+				logger,
+			)
+			Expect(err).NotTo(HaveOccurred())
+			return string(respBytes)
+		}
+
+		It("lets a FittableValue cut itself to the limit minus the value wrapper", func() {
+			value := &fakeFittableValue{text: strings.Repeat("x", 2*maxLen)}
+			resp := perform(value, maxLen)
+			Expect(value.gotMax).To(Equal(maxLen - len(`{"value":}`)))
+			Expect(resp).To(HavePrefix(`{"value":"xxx`))
+			Expect(len(resp)).To(BeNumerically("<=", maxLen))
+		})
+
+		It("does not call FitWithin when the value fits", func() {
+			value := &fakeFittableValue{text: "small"}
+			Expect(perform(value, maxLen)).To(Equal(`{"value":"small"}`))
+			Expect(value.gotMax).To(BeZero())
+		})
+
+		It("falls back to the generic error when the cut value still does not fit", func() {
+			value := &fakeFittableValue{text: strings.Repeat("x", 2*maxLen), ignoreLimit: true}
+			Expect(perform(value, maxLen)).To(ContainSubstring("Response exceeded maximum allowed length"))
+		})
+
+		It("falls back to the generic error for a value that cannot cut itself", func() {
+			Expect(perform(strings.Repeat("x", 2*maxLen), maxLen)).To(ContainSubstring("Response exceeded maximum allowed length"))
+		})
+
+		It("does not cut when UnlimitedResponseLength is set", func() {
+			value := &fakeFittableValue{text: strings.Repeat("x", 2*maxLen)}
+			Expect(len(perform(value, UnlimitedResponseLength))).To(BeNumerically(">", 2*maxLen))
+			Expect(value.gotMax).To(BeZero())
+		})
+	})
 })
+
+type fakeFittableValue struct {
+	text        string
+	ignoreLimit bool
+	gotMax      int
+}
+
+func (v *fakeFittableValue) MarshalJSON() ([]byte, error) { return json.Marshal(v.text) }
+
+func (v *fakeFittableValue) FitWithin(maxJSONBytes int) interface{} {
+	v.gotMax = maxJSONBytes
+	if v.ignoreLimit {
+		return v.text
+	}
+	return v.text[:maxJSONBytes-2]
+}
