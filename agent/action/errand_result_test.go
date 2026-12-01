@@ -31,7 +31,7 @@ func TestJSONStringCostMatchesEncodingJSON(t *testing.T) {
 
 func TestFitErrandOutputKeepsOutputUnderTheBudget(t *testing.T) {
 	out := strings.Repeat("x", testBudget-10)
-	stdout, stderr := fitErrandOutput(errandOutput{text: out}, errandOutput{text: "0123456789"}, testBudget)
+	stdout, stderr := fitErrandOutput(out, "0123456789", testBudget)
 	if stdout != out || stderr != "0123456789" {
 		t.Fatal("output under the budget changed")
 	}
@@ -39,8 +39,8 @@ func TestFitErrandOutputKeepsOutputUnderTheBudget(t *testing.T) {
 
 func TestFitErrandOutputGivesStderrItsShareFirst(t *testing.T) {
 	stdout, stderr := fitErrandOutput(
-		errandOutput{text: strings.Repeat("o\n", testBudget)},
-		errandOutput{text: strings.Repeat("e\n", testBudget)},
+		strings.Repeat("o\n", testBudget),
+		strings.Repeat("e\n", testBudget),
 		testBudget,
 	)
 	if !strings.HasPrefix(stderr, "[") || encodedLen(t, stderr) > errandResultStderrShare {
@@ -52,7 +52,7 @@ func TestFitErrandOutputGivesStderrItsShareFirst(t *testing.T) {
 }
 
 func TestFitErrandOutputGivesStdoutWhatStderrDoesNotUse(t *testing.T) {
-	stdout, stderr := fitErrandOutput(errandOutput{text: strings.Repeat("o\n", testBudget)}, errandOutput{text: "err\n"}, testBudget)
+	stdout, stderr := fitErrandOutput(strings.Repeat("o\n", testBudget), "err\n", testBudget)
 	if stderr != "err\n" {
 		t.Fatal(stderr)
 	}
@@ -63,7 +63,7 @@ func TestFitErrandOutputGivesStdoutWhatStderrDoesNotUse(t *testing.T) {
 
 func TestTailWithinCountsEscapesAndCutsAtALineStart(t *testing.T) {
 	text := strings.Repeat("<a>\n", 1000)
-	got := tailWithin(errandOutput{text: text}, 4000)
+	got := tailWithin(text, 4000)
 	if encodedLen(t, got) > 4000 {
 		t.Fatalf("encoded %d", encodedLen(t, got))
 	}
@@ -76,14 +76,8 @@ func TestTailWithinCountsEscapesAndCutsAtALineStart(t *testing.T) {
 	}
 }
 
-func TestTailWithinAddsBytesAlreadyDropped(t *testing.T) {
-	if got := tailWithin(errandOutput{text: "abc\n", dropped: 500}, 100); got != "[500 bytes truncated]\nabc\n" {
-		t.Fatal(got)
-	}
-}
-
 func TestTailWithinNeverSplitsARune(t *testing.T) {
-	got := tailWithin(errandOutput{text: strings.Repeat("漢", 10000)}, 1000)
+	got := tailWithin(strings.Repeat("漢", 10000), 1000)
 	_, rest, _ := strings.Cut(got, "\n")
 	if !strings.HasPrefix(rest, "漢") || encodedLen(t, got) > 1000 {
 		t.Fatalf("%q", rest[:6])
@@ -139,7 +133,8 @@ func TestFitWithinMarshalsWithinTheLimit(t *testing.T) {
 	r := ErrandResult{ExitStatus: 2, Stdout: strings.Repeat("<o>\n", 300000), Stderr: strings.Repeat("\"e\"\n", 300000)}
 	for _, limit := range []int{4096, 100 * 1024, natsReplyLimit} {
 		b, err := json.Marshal(r.FitWithin(limit))
-		if err != nil || len(b) > limit || len(b) < limit-errandResultLineSearch-errandResultMarkerReserve*2 {
+		// Both streams have short lines, so line alignment uses little space.
+		if err != nil || len(b) > limit || len(b) < limit-100 {
 			t.Fatalf("limit %d: marshaled %d, err %v", limit, len(b), err)
 		}
 	}

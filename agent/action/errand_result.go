@@ -11,15 +11,15 @@ const (
 	errandResultStderrShare = 64 * 1024
 	// A cut moves forward to the next line start only within this distance.
 	errandResultLineSearch = 4 * 1024
-	// Room for the marker, measured as its longest form.
-	errandResultMarkerReserve = len("[18446744073709551615 bytes truncated]\n")
+	// Reserve room for the longest marker with its newline escaped.
+	errandResultMarkerReserve = len(`[18446744073709551615 bytes truncated]\n`)
 )
 
-// errandOutput is captured output; dropped counts bytes already cut before text.
-type errandOutput struct {
-	text    string
-	dropped int64
-}
+// Go versions differ in how they encode the replacement rune for an invalid byte.
+var invalidUTF8JSONCost = func() int {
+	encoded, _ := json.Marshal("\xff") //nolint:errcheck
+	return len(encoded) - 2
+}()
 
 // FitWithin keeps the tail of Stdout and Stderr so the result marshals to at most maxJSONBytes.
 // The mbus handler calls it only for a reply over its limit, so results that fit are never changed.
@@ -30,16 +30,14 @@ func (r ErrandResult) FitWithin(maxJSONBytes int) interface{} {
 	if err != nil {
 		return r
 	}
-	r.Stdout, r.Stderr = fitErrandOutput(
-		errandOutput{text: r.Stdout}, errandOutput{text: r.Stderr}, maxJSONBytes-len(envelope),
-	)
+	r.Stdout, r.Stderr = fitErrandOutput(r.Stdout, r.Stderr, maxJSONBytes-len(envelope))
 	return r
 }
 
 // fitErrandOutput keeps the json.Marshal size of stdout plus stderr within budget.
-func fitErrandOutput(stdout, stderr errandOutput, budget int) (string, string) {
-	outCost := jsonStringCost(stdout.text)
-	errCost := jsonStringCost(stderr.text)
+func fitErrandOutput(stdout, stderr string, budget int) (string, string) {
+	outCost := jsonStringCost(stdout)
+	errCost := jsonStringCost(stderr)
 
 	errBudget := errCost
 	if outCost+errCost > budget {
@@ -54,15 +52,15 @@ func fitErrandOutput(stdout, stderr errandOutput, budget int) (string, string) {
 	return outText, errText
 }
 
-func tailWithin(o errandOutput, budget int) string {
-	if o.dropped == 0 && jsonStringCost(o.text) <= budget {
-		return o.text
+func tailWithin(output string, budget int) string {
+	if jsonStringCost(output) <= budget {
+		return output
 	}
 
 	keep := budget - errandResultMarkerReserve
-	start := len(o.text)
+	start := len(output)
 	for cost := 0; start > 0; {
-		r, size := utf8.DecodeLastRuneInString(o.text[:start])
+		r, size := utf8.DecodeLastRuneInString(output[:start])
 		c := jsonRuneCost(r, size)
 		if cost+c > keep {
 			break
@@ -71,17 +69,17 @@ func tailWithin(o errandOutput, budget int) string {
 		start -= size
 	}
 
-	if start > 0 && o.text[start-1] != '\n' {
-		end := min(start+errandResultLineSearch, len(o.text))
+	if start > 0 && output[start-1] != '\n' {
+		end := min(start+errandResultLineSearch, len(output))
 		for i := start; i < end-1; i++ {
-			if o.text[i] == '\n' {
+			if output[i] == '\n' {
 				start = i + 1
 				break
 			}
 		}
 	}
 
-	return fmt.Sprintf("[%d bytes truncated]\n%s", o.dropped+int64(start), o.text[start:])
+	return fmt.Sprintf("[%d bytes truncated]\n%s", start, output[start:])
 }
 
 // jsonStringCost is the length json.Marshal gives s, without the two quotes.
@@ -99,7 +97,7 @@ func jsonStringCost(s string) int {
 func jsonRuneCost(r rune, size int) int {
 	switch {
 	case r == utf8.RuneError && size == 1:
-		return 6 // \ufffd
+		return invalidUTF8JSONCost
 	case r == '"' || r == '\\' || r == '\n' || r == '\r' || r == '\t' || r == '\b' || r == '\f':
 		return 2
 	case r < 0x20 || r == '<' || r == '>' || r == '&' || r == '\u2028' || r == '\u2029':
