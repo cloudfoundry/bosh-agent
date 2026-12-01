@@ -110,11 +110,15 @@ func truncateExceptionResponse(excResp exceptionResponse, maxLength int) (except
 		headBytes := contentBytes / 2
 		tailBytes := contentBytes - headBytes
 
-		// Trim head backwards to a valid UTF-8 rune boundary.
-		head := msg[:headBytes]
-		for len(head) > 0 && !utf8.ValidString(head) {
-			head = head[:len(head)-1]
+		// Check only the rune at the cut. JSON handles malformed bytes within the head.
+		runeStart := headBytes
+		for runeStart > 0 && headBytes-runeStart < utf8.UTFMax-1 && !utf8.RuneStart(msg[runeStart]) {
+			runeStart--
 		}
+		if _, size := utf8.DecodeRuneInString(msg[runeStart:]); runeStart+size > headBytes {
+			headBytes = runeStart
+		}
+		head := msg[:headBytes]
 
 		// Trim tail forwards past any UTF-8 continuation bytes (0x80–0xBF)
 		// that would be invalid at the start of a string.

@@ -113,7 +113,28 @@ var _ = Describe("PerformHandlerWithJSON", func() {
 			var parsed map[string]map[string]string
 			Expect(json.Unmarshal(respBytes, &parsed)).To(Succeed())
 			result := parsed["exception"]["message"]
-			Expect(utf8.ValidString(result)).To(BeTrue(), "result should be valid UTF-8")
+			Expect(result).NotTo(ContainSubstring(string(utf8.RuneError)), "the cut should not split a rune")
+		})
+
+		It("keeps text after a malformed byte in the exception head", func() {
+			const maxLen = 150
+			msg := "start\xffafter the malformed byte " + strings.Repeat("H", 400) + "end"
+
+			respBytes, _, err := PerformHandlerWithJSON(
+				[]byte(`{"method":"big","arguments":[],"reply_to":"fake-reply"}`),
+				buildLargeExceptionHandler(msg),
+				maxLen,
+				logger,
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(len(respBytes)).To(BeNumerically("<=", maxLen))
+
+			var parsed map[string]map[string]string
+			Expect(json.Unmarshal(respBytes, &parsed)).To(Succeed())
+			result := parsed["exception"]["message"]
+			Expect(result).To(HavePrefix("start\uFFFDafter the malformed byte "))
+			Expect(result).To(ContainSubstring("\n...[truncated]...\n"))
+			Expect(result).To(HaveSuffix("end"))
 		})
 
 		It("respects the limit when the message contains JSON-escapable characters", func() {
