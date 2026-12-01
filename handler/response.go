@@ -22,6 +22,12 @@ func (r valueResponse) Shorten() Response {
 	return r
 }
 
+// FittableValue is a response value that can cut itself when its reply passes the size limit.
+type FittableValue interface {
+	// FitWithin returns a copy whose json.Marshal output is at most maxJSONBytes long.
+	FitWithin(maxJSONBytes int) interface{}
+}
+
 type exceptionResponse struct {
 	Exception struct {
 		Message string `json:"message,omitempty"`

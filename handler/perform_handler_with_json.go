@@ -151,6 +151,20 @@ func truncateExceptionResponse(excResp exceptionResponse, maxLength int) (except
 	return exceptionResponse{}, false
 }
 
+func fitValueResponse(value FittableValue, maxLength int) ([]byte, bool) {
+	wrapper, err := json.Marshal(valueResponse{})
+	if err != nil {
+		return nil, false
+	}
+	wrapperOverhead := len(wrapper) - len("null")
+
+	respJSON, err := json.Marshal(valueResponse{Value: value.FitWithin(maxLength - wrapperOverhead)})
+	if err != nil || len(respJSON) > maxLength {
+		return nil, false
+	}
+	return respJSON, true
+}
+
 func marshalResponse(response Response, maxResponseLength int, logger boshlog.Logger) ([]byte, error) {
 	respJSON, err := json.Marshal(response)
 	if err != nil {
@@ -178,6 +192,15 @@ func marshalResponse(response Response, maxResponseLength int, logger boshlog.Lo
 					if err == nil && len(respJSON) <= maxResponseLength {
 						logger.Warn(mbusHandlerLogTag, "Response too large, exception message truncated to fit within %d bytes", maxResponseLength)
 						return respJSON, nil
+					}
+				}
+			}
+
+			if valResp, ok := shortened.(valueResponse); ok {
+				if fittable, ok := valResp.Value.(FittableValue); ok {
+					if fitted, ok := fitValueResponse(fittable, maxResponseLength); ok {
+						logger.Warn(mbusHandlerLogTag, "Response too large, value cut to fit within %d bytes", maxResponseLength)
+						return fitted, nil
 					}
 				}
 			}

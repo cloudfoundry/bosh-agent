@@ -1,8 +1,10 @@
 package action_test
 
 import (
+	"encoding/json"
 	"errors"
 	"runtime"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -16,6 +18,7 @@ import (
 	boshas "github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec"
 	fakeas "github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec/fakes"
 	boshenv "github.com/cloudfoundry/bosh-agent/v2/agent/script/pathenv"
+	boshhandler "github.com/cloudfoundry/bosh-agent/v2/handler"
 )
 
 var _ = Describe("RunErrand", func() {
@@ -72,6 +75,43 @@ var _ = Describe("RunErrand", func() {
 							ExitStatus: 0,
 						},
 					))
+				})
+			})
+
+			Context("when the errand output is larger than the 1MB reply limit", func() {
+				BeforeEach(func() {
+					currentSpec := boshas.V1ApplySpec{}
+					currentSpec.JobSpec.Template = "fake-job-name"
+					specService.Spec = currentSpec
+					cmdRunner.AddProcess(fullCommand, &fakesys.FakeProcess{
+						WaitResult: boshsys.Result{
+							Stdout:     strings.Repeat("out-line\n", 250000) + "last-line\n",
+							Stderr:     "fake-stderr",
+							ExitStatus: 3,
+						},
+					})
+				})
+
+				It("replies with the tail of the output and the real exit code within the limit", func() {
+					result, err := runErrandAction.Run()
+					Expect(err).ToNot(HaveOccurred())
+
+					reply, _, err := boshhandler.PerformHandlerWithJSON(
+						[]byte(`{"method":"get_task","arguments":["t"],"reply_to":"r"}`),
+						func(boshhandler.Request) boshhandler.Response { return boshhandler.NewValueResponse(result) },
+						1024*1024, boshlog.NewLogger(boshlog.LevelNone))
+					Expect(err).ToNot(HaveOccurred())
+					Expect(string(reply)).ToNot(ContainSubstring("Response exceeded maximum allowed length"))
+					Expect(len(reply)).To(BeNumerically("<=", 1024*1024))
+
+					var decoded struct {
+						Value action.ErrandResult `json:"value"`
+					}
+					Expect(json.Unmarshal(reply, &decoded)).To(Succeed())
+					Expect(decoded.Value.ExitStatus).To(Equal(3))
+					Expect(decoded.Value.Stderr).To(Equal("fake-stderr"))
+					Expect(decoded.Value.Stdout).To(MatchRegexp(`^\[\d+ bytes truncated\]\nout-line\n`))
+					Expect(decoded.Value.Stdout).To(HaveSuffix("last-line\n"))
 				})
 			})
 
