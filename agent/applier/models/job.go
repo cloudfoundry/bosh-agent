@@ -7,9 +7,12 @@ import (
 )
 
 type Job struct {
-	Name    string
-	Version string
-	Source  Source
+	Name          string
+	Version       string
+	Supervisor    string
+	SchemaVersion string
+	StartsAfter   []string
+	Source        Source
 
 	// Packages that this job depends on; however,
 	// currently it will contain packages from all jobs
