@@ -3,8 +3,9 @@
 package jobsupervisor
 
 import (
-	"encoding/base64"
+	"encoding/hex"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -20,8 +21,21 @@ type bpmConfig struct {
 }
 
 func systemdUnitName(jobName, processName string) string {
-	encode := base64.RawURLEncoding.EncodeToString
-	return "bosh-job-" + encode([]byte(jobName)) + "-" + encode([]byte(processName)) + ".service"
+	return "bosh-job-" + escapeSystemdUnitComponent(jobName) + "." + escapeSystemdUnitComponent(processName) + ".service"
+}
+
+func escapeSystemdUnitComponent(value string) string {
+	var escaped strings.Builder
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-' {
+			escaped.WriteByte(b)
+		} else {
+			escaped.WriteString(`\x`)
+			escaped.WriteString(hex.EncodeToString([]byte{b}))
+		}
+	}
+	return escaped.String()
 }
 
 func escapeSystemdArgument(value string) (string, error) {
@@ -62,12 +76,19 @@ func generateSystemdUnit(jobName string, process bpmProcess, bpmPath string, aft
 	}
 	unitName := systemdUnitName(jobName, process.Name)
 	var after, partOf strings.Builder
+	sort.Strings(afterUnits)
 	for _, dependency := range afterUnits {
 		after.WriteString("After=")
 		after.WriteString(dependency)
 		after.WriteByte('\n')
 	}
-	for _, checker := range processesByName {
+	checkers := make([]string, 0, len(processesByName))
+	for checker := range processesByName {
+		checkers = append(checkers, checker)
+	}
+	sort.Strings(checkers)
+	for _, checkerName := range checkers {
+		checker := processesByName[checkerName]
 		for _, target := range checker.RestartsOnExit {
 			if target == process.Name {
 				partOf.WriteString("PartOf=")

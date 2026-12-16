@@ -38,6 +38,41 @@ func TestGenerateSystemdUnit(t *testing.T) {
 	}
 }
 
+func TestGenerateSystemdUnitIsDeterministic(t *testing.T) {
+	processes := map[string]bpmProcess{
+		"target":   {Name: "target"},
+		"checker1": {Name: "checker1", RestartsOnExit: []string{"target"}},
+		"checker2": {Name: "checker2", RestartsOnExit: []string{"target"}},
+		"checker3": {Name: "checker3", RestartsOnExit: []string{"target"}},
+	}
+	after := []string{systemdUnitName("z-dependency", "worker"), systemdUnitName("a-dependency", "worker")}
+	want, err := generateSystemdUnit("api-job", processes["target"], "/usr/bin/bpm", after, processes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		got, err := generateSystemdUnit("api-job", processes["target"], "/usr/bin/bpm", after, processes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("unit contents changed on generation %d:\nfirst:\n%s\nnext:\n%s", i, want, got)
+		}
+	}
+	if strings.Index(want, "After=bosh-job-a-dependency.worker.service") > strings.Index(want, "After=bosh-job-z-dependency.worker.service") {
+		t.Fatalf("After entries are not sorted:\n%s", want)
+	}
+}
+
+func TestSystemdUnitNameEscapesComponentsUnambiguously(t *testing.T) {
+	if got, want := systemdUnitName("api.v2", "worker\\pool"), `bosh-job-api\x2ev2.worker\x5cpool.service`; got != want {
+		t.Fatalf("systemdUnitName() = %q, want %q", got, want)
+	}
+	if systemdUnitName("a.b", "c") == systemdUnitName("a", "b.c") {
+		t.Fatal("component boundary was ambiguous")
+	}
+}
+
 func TestSystemdUnitNamesAreInjective(t *testing.T) {
 	first := systemdUnitName("a-b", "c")
 	second := systemdUnitName("a", "b-c")

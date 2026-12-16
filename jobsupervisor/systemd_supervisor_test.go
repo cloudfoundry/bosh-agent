@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	boshdir "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
 	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 	fakesys "github.com/cloudfoundry/bosh-utils/system/fakes"
@@ -58,5 +59,311 @@ func TestSystemdSupervisorGeneratesUnitsFromBPMConfig(t *testing.T) {
 	inventory, err := fs.ReadFileString("/var/vcap/data/bosh-agent/systemd-units.json")
 	if err != nil || !strings.Contains(inventory, `"job":"api"`) || !strings.Contains(inventory, `"process":"api"`) {
 		t.Fatalf("persisted inventory did not retain process identity: %q, err=%v", inventory, err)
+	}
+}
+
+func TestSystemdSupervisorRecoveryDoesNotReloadOrRestartExistingUnits(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	config := "/var/vcap/jobs/api/config/bpm.yml"
+	if err := fs.WriteFileString(config, "processes:\n- name: web\n"); err != nil {
+		t.Fatal(err)
+	}
+	unit := systemdUnitName("api", "web")
+	if err := fs.MkdirAll("/run/systemd/system", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/run/systemd/system/"+unit, "unit"); err != nil {
+		t.Fatal(err)
+	}
+	fs.SetGlob("/run/systemd/system/bosh-job-*.service", []string{"/run/systemd/system/" + unit})
+	inventory := `{"` + unit + `":{"job":"api","process":"web"}}`
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-units.json", inventory); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-units-loaded.json", inventory); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	if err := supervisor.(interface{ RecoverBPMJobs([]models.Job) error }).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.RunCommands) != 0 {
+		t.Fatalf("agent restart ran systemctl commands: %#v", runner.RunCommands)
+	}
+	if got := supervisor.Status(); got != "failing" {
+		t.Fatalf("empty systemd output must not report healthy after recovery, got %q", got)
+	}
+}
+
+func TestSystemdSupervisorRecoveryReloadsInventoryNotConfirmedByDaemonReload(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	config := "/var/vcap/jobs/api/config/bpm.yml"
+	if err := fs.WriteFileString(config, "processes:\n- name: web\n"); err != nil {
+		t.Fatal(err)
+	}
+	unit := systemdUnitName("api", "web")
+	if err := fs.MkdirAll("/run/systemd/system", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/run/systemd/system/"+unit, "unit"); err != nil {
+		t.Fatal(err)
+	}
+	inventory := `{"` + unit + `":{"job":"api","process":"web"}}`
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-units.json", inventory); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	if err := supervisor.(interface{ RecoverBPMJobs([]models.Job) error }).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	foundReload := false
+	for _, command := range runner.RunCommands {
+		if strings.Join(command, " ") == "systemctl daemon-reload" {
+			foundReload = true
+		}
+	}
+	if !foundReload {
+		t.Fatalf("recovery skipped unconfirmed daemon-reload: %#v", runner.RunCommands)
+	}
+}
+
+func TestSystemdSupervisorRecoveryStartsJobsAfterReboot(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	config := "/var/vcap/jobs/api/config/bpm.yml"
+	if err := fs.WriteFileString(config, "processes:\n- name: web\n"); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	if err := supervisor.(interface{ RecoverBPMJobs([]models.Job) error }).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	foundStart := false
+	for _, command := range runner.RunCommands {
+		if strings.Join(command, " ") == "systemctl start --no-block bosh-jobs.target" {
+			foundStart = true
+		}
+	}
+	if !foundStart {
+		t.Fatalf("reboot recovery did not start the target: %#v", runner.RunCommands)
+	}
+}
+
+func TestSystemdSupervisorRecoveryHonorsDirectorStopIntent(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	config := "/var/vcap/jobs/api/config/bpm.yml"
+	if err := fs.WriteFileString(config, "processes:\n- name: web\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-stopped", "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	if err := supervisor.(interface{ RecoverBPMJobs([]models.Job) error }).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range runner.RunCommands {
+		if strings.Contains(strings.Join(command, " "), " start ") {
+			t.Fatalf("recovery started jobs despite Director stop intent: %#v", runner.RunCommands)
+		}
+	}
+}
+
+func TestSystemdSupervisorStartsTargetWithoutBlocking(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	runner.AddCmdResult("systemctl daemon-reload", fakesys.FakeCmdResult{Sticky: true})
+	configPath := "/jobs/api/config/bpm.yml"
+	if err := fs.WriteFileString(configPath, "processes:\n- name: api\n"); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	if err := supervisor.AddJob("api", 0, configPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisor.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range runner.RunCommands {
+		if strings.Join(command, " ") == "systemctl start --no-block bosh-jobs.target" {
+			return
+		}
+	}
+	t.Fatalf("target start was not non-blocking; commands: %#v", runner.RunCommands)
+}
+
+func TestSystemdSupervisorStopsUnitsBeforeRemovingThem(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	unit := systemdUnitName("api", "web")
+	if err := fs.MkdirAll("/run/systemd/system", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/run/systemd/system/"+unit, "unit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.MkdirAll("/var/vcap/data/bosh-agent", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-units.json", `{"`+unit+`":{"job":"api","process":"web"}}`); err != nil {
+		t.Fatal(err)
+	}
+	checkedBeforeRemoval := false
+	runner.SetCmdCallback("systemctl stop "+unit, func() {
+		checkedBeforeRemoval = fs.FileExists("/run/systemd/system/" + unit)
+	})
+	if err := supervisor.RemoveAllJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if !checkedBeforeRemoval || fs.FileExists("/run/systemd/system/"+unit) {
+		t.Fatal("unit file was not stopped before removal")
+	}
+}
+
+func TestSystemdSupervisorRemovesOrphanedGeneratedUnitsWithoutInventory(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	unit := systemdUnitName("api", "web")
+	if err := fs.MkdirAll("/run/systemd/system", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/run/systemd/system/"+unit, "unit"); err != nil {
+		t.Fatal(err)
+	}
+	fs.SetGlob("/run/systemd/system/bosh-job-*.service", []string{"/run/systemd/system/" + unit})
+	checkedBeforeRemoval := false
+	runner.SetCmdCallback("systemctl stop "+unit, func() {
+		checkedBeforeRemoval = fs.FileExists("/run/systemd/system/" + unit)
+	})
+	if err := supervisor.RemoveAllJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if !checkedBeforeRemoval || fs.FileExists("/run/systemd/system/"+unit) {
+		t.Fatalf("orphaned generated unit was not stopped and removed (checked=%v, exists=%v, commands=%#v)", checkedBeforeRemoval, fs.FileExists("/run/systemd/system/"+unit), runner.RunCommands)
+	}
+}
+
+func TestSystemdSupervisorStopsStaleUnitsBeforeRemovingThem(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	runner.AddCmdResult("systemctl daemon-reload", fakesys.FakeCmdResult{Sticky: true})
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	oldUnit := systemdUnitName("old", "web")
+	if err := fs.MkdirAll("/run/systemd/system", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/run/systemd/system/"+oldUnit, "old unit"); err != nil {
+		t.Fatal(err)
+	}
+	fs.SetGlob("/run/systemd/system/bosh-job-*.service", []string{"/run/systemd/system/" + oldUnit})
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-units.json", `{"`+oldUnit+`":{"job":"old","process":"web"}}`); err != nil {
+		t.Fatal(err)
+	}
+	config := "/jobs/new/config/bpm.yml"
+	if err := fs.WriteFileString(config, "processes:\n- name: api\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisor.AddJob("new", 0, config); err != nil {
+		t.Fatal(err)
+	}
+	checkedBeforeRemoval := false
+	runner.SetCmdCallback("systemctl stop "+oldUnit, func() {
+		checkedBeforeRemoval = fs.FileExists("/run/systemd/system/" + oldUnit)
+	})
+	if err := supervisor.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !checkedBeforeRemoval || fs.FileExists("/run/systemd/system/"+oldUnit) {
+		t.Fatal("stale unit was not stopped before its file was removed")
+	}
+}
+
+func TestSystemdSupervisorUsesStemcellBPMBinaryFallback(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	supervisor := NewSystemdJobSupervisor(fs, fakesys.NewFakeCmdRunner(), boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap")).(*systemdJobSupervisor)
+	if got := supervisor.bpmPath(); got != "/usr/bin/bpm" {
+		t.Fatalf("stemcell BPM path = %q, want /usr/bin/bpm", got)
+	}
+	deployed := "/var/vcap/jobs/bpm/bin/bpm"
+	if err := fs.WriteFileString(deployed, "bpm"); err != nil {
+		t.Fatal(err)
+	}
+	if got := supervisor.bpmPath(); got != deployed {
+		t.Fatalf("deployed BPM path = %q, want %q", got, deployed)
+	}
+}
+
+func TestSystemdSupervisorReportsRestartObservedBetweenPolls(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	config := "/jobs/api/config/bpm.yml"
+	if err := fs.WriteFileString(config, "processes:\n- name: web\n"); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	if err := supervisor.AddJob("api", 0, config); err != nil {
+		t.Fatal(err)
+	}
+	unit := systemdUnitName("api", "web")
+	command := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts " + unit
+	for _, count := range []string{"0", "1", "1"} {
+		runner.AddCmdResult(command, fakesys.FakeCmdResult{Stdout: "Id=" + unit + "\nActiveState=active\nSubState=running\nJob=\nNRestarts=" + count + "\n"})
+	}
+	if got := supervisor.Status(); got != "running" {
+		t.Fatalf("initial active process status = %q", got)
+	}
+	if got := supervisor.Status(); got != "failing" {
+		t.Fatalf("restart between polls was not reported: %q", got)
+	}
+	if got := supervisor.Status(); got != "running" {
+		t.Fatalf("recovered active process status = %q", got)
+	}
+}
+
+func TestSystemdSupervisorLifecycleStatus(t *testing.T) {
+	for _, test := range []struct {
+		name, active, sub, job, jobs, stopIntent, want string
+	}{
+		{name: "fresh start", active: "activating", sub: "start", want: "starting"},
+		{name: "running", active: "active", sub: "running", want: "running"},
+		{name: "crash retry", active: "activating", sub: "auto-restart", want: "failing"},
+		{name: "crash loop", active: "failed", sub: "failed", want: "failing"},
+		{name: "readiness timeout retry", active: "activating", sub: "auto-restart", want: "failing"},
+		{name: "director stopped", active: "inactive", sub: "dead", stopIntent: "stopped", want: "stopped"},
+		{name: "queued start", active: "inactive", sub: "dead", job: "7", jobs: "7 bosh-job-api.web.service start waiting", want: "starting"},
+		{name: "queued stop", active: "inactive", sub: "dead", job: "8", jobs: "8 bosh-job-api.web.service stop waiting", want: "failing"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fs := fakesys.NewFakeFileSystem()
+			runner := fakesys.NewFakeCmdRunner()
+			config := "/jobs/api/config/bpm.yml"
+			if err := fs.WriteFileString(config, "processes:\n- name: web\n"); err != nil {
+				t.Fatal(err)
+			}
+			if test.stopIntent != "" {
+				if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-stopped", test.stopIntent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+			if err := supervisor.AddJob("api", 0, config); err != nil {
+				t.Fatal(err)
+			}
+			unit := systemdUnitName("api", "web")
+			show := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts " + unit
+			runner.AddCmdResult(show, fakesys.FakeCmdResult{Stdout: "Id=" + unit + "\nActiveState=" + test.active + "\nSubState=" + test.sub + "\nJob=" + test.job + "\nNRestarts=0\n"})
+			runner.AddCmdResult("systemctl list-jobs --no-legend --plain", fakesys.FakeCmdResult{Stdout: test.jobs})
+			if got := supervisor.Status(); got != test.want {
+				t.Fatalf("Status() = %q, want %q", got, test.want)
+			}
+		})
 	}
 }

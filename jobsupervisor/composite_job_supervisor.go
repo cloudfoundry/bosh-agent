@@ -5,6 +5,7 @@ package jobsupervisor
 import (
 	"sync"
 
+	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	bosherr "github.com/cloudfoundry/bosh-utils/errors"
 	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 )
@@ -70,6 +71,31 @@ func (s *compositeJobSupervisor) ConfigureBPMJob(name string, index int, path st
 	s.mu.Lock()
 	s.systemdJobs[name] = struct{}{}
 	s.configured = true
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *compositeJobSupervisor) RecoverBPMJobs(jobs []models.Job) error {
+	if recoverer, ok := s.systemd.(interface{ RecoverBPMJobs([]models.Job) error }); ok {
+		if err := recoverer.RecoverBPMJobs(jobs); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.configured = true
+	for _, job := range jobs {
+		supervisor, err := ResolveJobSupervisor(job.SchemaVersion, job.Supervisor)
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		switch supervisor {
+		case "bpm":
+			s.systemdJobs[job.Name] = struct{}{}
+		case "monit":
+			s.monitJobs[job.Name] = ""
+		}
+	}
 	s.mu.Unlock()
 	return nil
 }

@@ -21,6 +21,7 @@ import (
 	boshas "github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec"
 	boshbc "github.com/cloudfoundry/bosh-agent/v2/agent/applier/bundlecollection"
 	boshaj "github.com/cloudfoundry/bosh-agent/v2/agent/applier/jobs"
+	boshmodels "github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	boshap "github.com/cloudfoundry/bosh-agent/v2/agent/applier/packages"
 	boshagentblobstore "github.com/cloudfoundry/bosh-agent/v2/agent/blobstore"
 	"github.com/cloudfoundry/bosh-agent/v2/agent/bootonce"
@@ -108,7 +109,6 @@ func (app *app) Setup(opts Options) error {
 		app.platform.GetFs(),
 		specFilePath,
 	)
-
 	boot := boshagent.NewBootstrap(
 		app.platform,
 		app.dirProvider,
@@ -116,7 +116,6 @@ func (app *app) Setup(opts Options) error {
 		specService,
 		app.logger,
 	)
-
 	if err = boot.Run(); err != nil {
 		return bosherr.WrapError(err, "Running bootstrap")
 	}
@@ -166,6 +165,15 @@ func (app *app) Setup(opts Options) error {
 	jobSupervisor, err := jobSupervisorProvider.Get(opts.JobSupervisor)
 	if err != nil {
 		return bosherr.WrapError(err, "Getting job supervisor")
+	}
+	if recoverer, ok := jobSupervisor.(interface{ RecoverBPMJobs([]boshmodels.Job) error }); ok && app.fs.FileExists(specFilePath) {
+		currentSpec, getSpecErr := specService.Get()
+		if getSpecErr != nil {
+			return bosherr.WrapError(getSpecErr, "Getting current spec for systemd recovery")
+		}
+		if err = recoverer.RecoverBPMJobs(currentSpec.Jobs()); err != nil {
+			return bosherr.WrapError(err, "Recovering systemd jobs")
+		}
 	}
 
 	notifier := boshnotif.NewNotifier(mbusHandler)

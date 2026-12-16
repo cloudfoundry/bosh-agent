@@ -7,6 +7,7 @@ import (
 	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 	"github.com/cloudfoundry/bosh-utils/system"
 
+	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	"github.com/cloudfoundry/bosh-agent/v2/settings/directories"
 )
 
@@ -46,6 +47,13 @@ func (w *wrapperJobSupervisor) BeginJobConfiguration() {
 	if delegate, ok := w.delegate.(interface{ BeginJobConfiguration() }); ok {
 		delegate.BeginJobConfiguration()
 	}
+}
+
+func (w *wrapperJobSupervisor) RecoverBPMJobs(jobs []models.Job) error {
+	if recoverer, ok := w.delegate.(interface{ RecoverBPMJobs([]models.Job) error }); ok {
+		return recoverer.RecoverBPMJobs(jobs)
+	}
+	return nil
 }
 
 func (w *wrapperJobSupervisor) Reload() error {
