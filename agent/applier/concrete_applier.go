@@ -126,6 +126,9 @@ func (a *concreteApplier) Apply(desiredApplySpec as.ApplySpec) error {
 }
 
 func (a *concreteApplier) ConfigureJobs(desiredApplySpec as.ApplySpec) error {
+	if supervisor, ok := a.jobSupervisor.(interface{ BeginJobConfiguration() }); ok {
+		supervisor.BeginJobConfiguration()
+	}
 	jobs := desiredApplySpec.Jobs()
 	for i := 0; i < len(jobs); i++ {
 		job := jobs[len(jobs)-1-i]

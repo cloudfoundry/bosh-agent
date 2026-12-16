@@ -20,11 +20,31 @@ type wrapperJobSupervisor struct {
 }
 
 func NewWrapperJobSupervisor(delegate JobSupervisor, fs system.FileSystem, dirProvider directories.Provider, logger boshlog.Logger) JobSupervisor {
-	return &wrapperJobSupervisor{
+	wrapper := &wrapperJobSupervisor{
 		delegate:    delegate,
 		fs:          fs,
 		dirProvider: dirProvider,
 		logger:      logger,
+	}
+	if _, ok := delegate.(interface {
+		ConfigureBPMJob(string, int, string, []string) error
+	}); ok {
+		return bpmConfigurableWrapper{wrapperJobSupervisor: wrapper}
+	}
+	return wrapper
+}
+
+type bpmConfigurableWrapper struct{ *wrapperJobSupervisor }
+
+func (w bpmConfigurableWrapper) ConfigureBPMJob(name string, index int, path string, startsAfter []string) error {
+	return w.delegate.(interface {
+		ConfigureBPMJob(string, int, string, []string) error
+	}).ConfigureBPMJob(name, index, path, startsAfter)
+}
+
+func (w *wrapperJobSupervisor) BeginJobConfiguration() {
+	if delegate, ok := w.delegate.(interface{ BeginJobConfiguration() }); ok {
+		delegate.BeginJobConfiguration()
 	}
 }
 
