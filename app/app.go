@@ -170,14 +170,9 @@ func (app *app) Setup(opts Options) error {
 	if err != nil {
 		return bosherr.WrapError(err, "Getting job supervisor")
 	}
-	if recoverer, ok := jobSupervisor.(interface{ RecoverBPMJobs([]boshmodels.Job) error }); ok && app.fs.FileExists(specFilePath) {
-		currentSpec, getSpecErr := specService.Get()
-		if getSpecErr != nil {
-			return bosherr.WrapError(getSpecErr, "Getting current spec for systemd recovery")
-		}
-		if err = recoverer.RecoverBPMJobs(currentSpec.Jobs()); err != nil {
-			return bosherr.WrapError(err, "Recovering systemd jobs")
-		}
+	startRebootHooks, err := recoverJobs(app.fs, app.dirProvider, specService, specFilePath, kernelBootIDPath, jobSupervisor)
+	if err != nil {
+		return err
 	}
 
 	notifier := boshnotif.NewNotifier(mbusHandler)
@@ -217,6 +212,10 @@ func (app *app) Setup(opts Options) error {
 		timeService,
 		app.logger,
 	)
+
+	if startRebootHooks != nil {
+		startRebootHooks(jobScriptProvider)
+	}
 
 	actionFactory := boshaction.NewFactory(
 		settingsService,
@@ -264,6 +263,56 @@ func (app *app) Setup(opts Options) error {
 	)
 
 	return nil
+}
+
+const kernelBootIDPath = "/proc/sys/kernel/random/boot_id"
+
+// recoverJobs restores systemd jobs after bootstrap. On a reboot (a new kernel
+// boot ID) of an instance with a committed spec and no Director stop intent,
+// it leaves starting jobs to the Q6 reboot sequence and returns a function
+// that launches that sequence in the background once scripts can run.
+func recoverJobs(
+	fs boshsys.FileSystem,
+	dirProvider boshdirs.Provider,
+	specService boshas.V1Service,
+	specFilePath, bootIDPath string,
+	jobSupervisor boshjobsuper.JobSupervisor,
+) (func(boshscript.JobScriptProvider), error) {
+	rebooted, err := boshjobsuper.DetectReboot(fs, dirProvider, bootIDPath)
+	if err != nil {
+		return nil, bosherr.WrapError(err, "Detecting reboot")
+	}
+	if !fs.FileExists(specFilePath) {
+		return nil, nil
+	}
+	currentSpec, err := specService.Get()
+	if err != nil {
+		return nil, bosherr.WrapError(err, "Getting current spec for job recovery")
+	}
+	jobs := currentSpec.Jobs()
+	runRebootHooks := rebooted && !boshjobsuper.DirectorStopped(fs, dirProvider)
+	if recoverer, ok := jobSupervisor.(interface {
+		RecoverBPMJobs([]boshmodels.Job, bool) error
+	}); ok {
+		if err := recoverer.RecoverBPMJobs(jobs, runRebootHooks); err != nil {
+			return nil, bosherr.WrapError(err, "Recovering systemd jobs")
+		}
+	}
+	starter, ok := jobSupervisor.(interface {
+		StartRebootHooks(func(string) error) <-chan struct{}
+	})
+	if !runRebootHooks || !ok {
+		return nil, nil
+	}
+	hookJobs, err := boshjobsuper.RebootHookJobs(jobs)
+	if err != nil {
+		return nil, err
+	}
+	return func(scriptProvider boshscript.JobScriptProvider) {
+		starter.StartRebootHooks(func(scriptName string) error {
+			return boshaction.RunJobScripts(scriptProvider, hookJobs, scriptName, nil)
+		})
+	}, nil
 }
 
 // linkJobCtl installs /var/vcap/bosh/bin/bosh-job-ctl as a link to the agent

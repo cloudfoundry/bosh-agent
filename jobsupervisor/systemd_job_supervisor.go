@@ -3,6 +3,7 @@
 package jobsupervisor
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"sort"
@@ -30,18 +31,19 @@ type bpmJobRegistration struct {
 }
 
 type systemdJobSupervisor struct {
-	fs          boshsys.FileSystem
-	runner      systemctl
-	logger      boshlog.Logger
-	dirProvider boshdir.Provider
-	mu          sync.Mutex
-	jobs        map[string]bpmJobRegistration
-	restarts    map[string]string
-	configured  bool
+	fs           boshsys.FileSystem
+	runner       systemctl
+	logger       boshlog.Logger
+	dirProvider  boshdir.Provider
+	mu           sync.Mutex
+	jobs         map[string]bpmJobRegistration
+	restarts     map[string]string
+	configured   bool
+	firstTryPoll time.Duration
 }
 
 func NewSystemdJobSupervisor(fs boshsys.FileSystem, runner systemctl, logger boshlog.Logger, dirProvider boshdir.Provider) JobSupervisor {
-	return &systemdJobSupervisor{fs: fs, runner: runner, logger: logger, dirProvider: dirProvider, jobs: make(map[string]bpmJobRegistration), restarts: make(map[string]string)}
+	return &systemdJobSupervisor{fs: fs, runner: runner, logger: logger, dirProvider: dirProvider, jobs: make(map[string]bpmJobRegistration), restarts: make(map[string]string), firstTryPoll: 500 * time.Millisecond}
 }
 
 func (s *systemdJobSupervisor) ConfigureBPMJob(jobName string, _ int, configPath string, startsAfter []string) error {
@@ -63,7 +65,10 @@ func (s *systemdJobSupervisor) ConfigureBPMJob(jobName string, _ int, configPath
 	return nil
 }
 
-func (s *systemdJobSupervisor) RecoverBPMJobs(jobs []models.Job) error {
+// RecoverBPMJobs restores the installed units after bootstrap. With
+// deferStart (a reboot that runs the Q6 sequence) it only regenerates units:
+// the reboot sequence starts them after pre-start.
+func (s *systemdJobSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
 	var selected []models.Job
 	for _, job := range jobs {
 		supervisor, err := ResolveJobSupervisor(job.SchemaVersion, job.Supervisor)
@@ -98,7 +103,7 @@ func (s *systemdJobSupervisor) RecoverBPMJobs(jobs []models.Job) error {
 	if err := s.Reload(); err != nil {
 		return err
 	}
-	if !s.fs.FileExists(s.stopIntentPath()) {
+	if !deferStart && !s.fs.FileExists(s.stopIntentPath()) {
 		return s.startRecovered()
 	}
 	return nil
@@ -286,6 +291,21 @@ func (s *systemdJobSupervisor) start(startNames []string) error {
 	s.restarts = make(map[string]string)
 	s.mu.Unlock()
 	return nil
+}
+
+// StartBPMJobs starts every unit through the grouping target without waiting.
+func (s *systemdJobSupervisor) StartBPMJobs() error {
+	return s.Start()
+}
+
+// WaitBPMJobsFirstTry waits until every unit is active on its first attempt
+// or has failed it (Q6).
+func (s *systemdJobSupervisor) WaitBPMJobsFirstTry(ctx context.Context) error {
+	units := s.units()
+	if len(units) == 0 {
+		return nil
+	}
+	return WaitSystemdFirstTry(ctx, s.runner, units, s.firstTryPoll)
 }
 
 func (s *systemdJobSupervisor) Stop() error {

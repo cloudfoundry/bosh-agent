@@ -3,8 +3,11 @@
 package jobsupervisor
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	boshdir "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
@@ -85,7 +88,9 @@ func TestSystemdSupervisorRecoveryDoesNotReloadOrRestartExistingUnits(t *testing
 		t.Fatal(err)
 	}
 	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
-	if err := supervisor.(interface{ RecoverBPMJobs([]models.Job) error }).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}); err != nil {
+	if err := supervisor.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	}).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(runner.RunCommands) != 0 {
@@ -115,7 +120,9 @@ func TestSystemdSupervisorRecoveryReloadsInventoryNotConfirmedByDaemonReload(t *
 		t.Fatal(err)
 	}
 	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
-	if err := supervisor.(interface{ RecoverBPMJobs([]models.Job) error }).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}); err != nil {
+	if err := supervisor.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	}).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	foundReload := false
@@ -129,7 +136,7 @@ func TestSystemdSupervisorRecoveryReloadsInventoryNotConfirmedByDaemonReload(t *
 	}
 }
 
-func TestSystemdSupervisorRecoveryStartsJobsAfterReboot(t *testing.T) {
+func TestSystemdSupervisorRecoveryStartsJobsWhenUnitsAreMissingWithoutARebootSequence(t *testing.T) {
 	fs := fakesys.NewFakeFileSystem()
 	runner := fakesys.NewFakeCmdRunner()
 	config := "/var/vcap/jobs/api/config/bpm.yml"
@@ -137,7 +144,9 @@ func TestSystemdSupervisorRecoveryStartsJobsAfterReboot(t *testing.T) {
 		t.Fatal(err)
 	}
 	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
-	if err := supervisor.(interface{ RecoverBPMJobs([]models.Job) error }).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}); err != nil {
+	if err := supervisor.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	}).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	foundStart := false
@@ -162,7 +171,9 @@ func TestSystemdSupervisorRecoveryHonorsDirectorStopIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
-	if err := supervisor.(interface{ RecoverBPMJobs([]models.Job) error }).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}); err != nil {
+	if err := supervisor.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	}).RecoverBPMJobs([]models.Job{{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"}}, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, command := range runner.RunCommands {
@@ -416,7 +427,9 @@ func TestSystemdSupervisorRecoveryDoesNotStartLocallyStoppedJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	supervisor := NewSystemdJobSupervisor(fs, systemd, boshlog.NewLogger(boshlog.LevelNone), dirs)
-	if err := supervisor.(interface{ RecoverBPMJobs([]models.Job) error }).RecoverBPMJobs(jobs); err != nil {
+	if err := supervisor.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	}).RecoverBPMJobs(jobs, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := systemd.state(systemdUnitName("api", "web")).active; got != "inactive" {
@@ -427,5 +440,34 @@ func TestSystemdSupervisorRecoveryDoesNotStartLocallyStoppedJobs(t *testing.T) {
 	}
 	if fs.FileExists(LocalStopsDir(dirs)+"/api.json") == false {
 		t.Fatal("recovery cleared a local stop")
+	}
+}
+
+func TestSystemdSupervisorRebootRecoveryRegeneratesUnitsButLeavesStartToTheRebootSequence(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	systemd := newFakeSystemd(fs)
+	supervisor := NewSystemdJobSupervisor(fs, systemd, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap")).(*systemdJobSupervisor)
+	supervisor.firstTryPoll = time.Millisecond
+	if err := supervisor.RecoverBPMJobs(writeBPMJobs(t, fs, "api", "worker"), true); err != nil {
+		t.Fatal(err)
+	}
+	if !fs.FileExists(filepath.Join(systemdUnitDirectory, systemdUnitName("api", "web"))) || len(systemd.lifecycleCommands()) != 0 {
+		t.Fatalf("reboot recovery must write units and start nothing: %#v", systemd.commands)
+	}
+	systemd.onStart = func(unit string) fakeUnit {
+		if unit == systemdUnitName("worker", "web") {
+			return fakeUnit{active: "activating", sub: "auto-restart"}
+		}
+		return fakeUnit{active: "active", sub: "running"}
+	}
+	if err := supervisor.StartBPMJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if got := systemd.lifecycleCommands(); len(got) != 1 || got[0] != "systemctl start --no-block bosh-jobs.target" {
+		t.Fatalf("StartBPMJobs ran %#v", got)
+	}
+	err := supervisor.WaitBPMJobsFirstTry(context.Background())
+	if err == nil || !strings.Contains(err.Error(), systemdUnitName("worker", "web")) || strings.Contains(err.Error(), systemdUnitName("api", "web")) {
+		t.Fatalf("want first-try failure naming only worker, got %v", err)
 	}
 }

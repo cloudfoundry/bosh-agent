@@ -123,3 +123,15 @@ func (f *fakeSystemd) RunCommand(name string, args ...string) (string, string, i
 	}
 	return "", "", 0, nil
 }
+
+func (f *fakeSystemd) lifecycleCommands() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var result []string
+	for _, command := range f.commands {
+		if strings.HasPrefix(command, "systemctl start") || strings.HasPrefix(command, "systemctl stop") {
+			result = append(result, command)
+		}
+	}
+	return result
+}

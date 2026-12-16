@@ -1,6 +1,11 @@
 package jobsupervisor
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
+)
 
 func TestResolveJobSupervisor(t *testing.T) {
 	for _, test := range []struct {
@@ -26,5 +31,28 @@ func TestResolveJobSupervisor(t *testing.T) {
 				t.Fatalf("ResolveJobSupervisor() = %q, want %q", actual, test.expected)
 			}
 		})
+	}
+}
+
+func TestRebootHookJobsAreTheSchemaVersion2Jobs(t *testing.T) {
+	jobs, err := RebootHookJobs([]models.Job{
+		{Name: "legacy"},
+		{Name: "legacy-explicit", SchemaVersion: "1.0", Supervisor: "monit"},
+		{Name: "bpm", SchemaVersion: "2.0", Supervisor: "bpm"},
+		{Name: "v2-monit", SchemaVersion: "2", Supervisor: "monit"},
+		{Name: "utility", SchemaVersion: "2.0", Supervisor: "none"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, job := range jobs {
+		names = append(names, job.Name)
+	}
+	if strings.Join(names, ",") != "bpm,v2-monit,utility" {
+		t.Fatalf("reboot hook jobs = %v", names)
+	}
+	if _, err := RebootHookJobs([]models.Job{{Name: "bad", SchemaVersion: "x"}}); err == nil {
+		t.Fatal("invalid schema_version must be rejected")
 	}
 }

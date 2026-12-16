@@ -3,6 +3,7 @@ package jobsupervisor
 import (
 	"encoding/json"
 	"path/filepath"
+	"sync"
 
 	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 	"github.com/cloudfoundry/bosh-utils/system"
@@ -18,6 +19,8 @@ type wrapperJobSupervisor struct {
 	fs          system.FileSystem
 	dirProvider directories.Provider
 	logger      boshlog.Logger
+	rebootMu    sync.Mutex
+	reboot      *rebootHooks
 }
 
 func NewWrapperJobSupervisor(delegate JobSupervisor, fs system.FileSystem, dirProvider directories.Provider, logger boshlog.Logger) JobSupervisor {
@@ -49,18 +52,21 @@ func (w *wrapperJobSupervisor) BeginJobConfiguration() {
 	}
 }
 
-func (w *wrapperJobSupervisor) RecoverBPMJobs(jobs []models.Job) error {
-	if recoverer, ok := w.delegate.(interface{ RecoverBPMJobs([]models.Job) error }); ok {
-		return recoverer.RecoverBPMJobs(jobs)
+func (w *wrapperJobSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
+	if recoverer, ok := w.delegate.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	}); ok {
+		return recoverer.RecoverBPMJobs(jobs, deferStart)
 	}
 	return nil
 }
 
 func (w *wrapperJobSupervisor) Reload() error {
+	w.cancelRebootHooks()
 	return w.delegate.Reload()
 }
 func (w *wrapperJobSupervisor) Start() error {
-	if err := ClearLocalStops(w.fs, w.dirProvider); err != nil {
+	if err := w.beginDirectorLifecycleAction(); err != nil {
 		return err
 	}
 	err := w.delegate.Start()
@@ -69,7 +75,7 @@ func (w *wrapperJobSupervisor) Start() error {
 	return err
 }
 func (w *wrapperJobSupervisor) Stop() error {
-	if err := ClearLocalStops(w.fs, w.dirProvider); err != nil {
+	if err := w.beginDirectorLifecycleAction(); err != nil {
 		return err
 	}
 	err := w.delegate.Stop()
@@ -78,12 +84,25 @@ func (w *wrapperJobSupervisor) Stop() error {
 	return err
 }
 func (w *wrapperJobSupervisor) StopAndWait() error {
-	if err := ClearLocalStops(w.fs, w.dirProvider); err != nil {
+	if err := w.beginDirectorLifecycleAction(); err != nil {
 		return err
 	}
 	return w.delegate.StopAndWait()
 }
+
+// beginDirectorLifecycleAction runs before a Director start or stop: it
+// cancels an in-flight reboot sequence and clears local stops and a failed
+// reboot sequence, which the Director's action supersedes.
+func (w *wrapperJobSupervisor) beginDirectorLifecycleAction() error {
+	w.cancelRebootHooks()
+	if err := clearRebootHooksFailure(w.fs, w.dirProvider); err != nil {
+		return err
+	}
+	return ClearLocalStops(w.fs, w.dirProvider)
+}
+
 func (w *wrapperJobSupervisor) Unmonitor() error {
+	w.cancelRebootHooks()
 	err := w.delegate.Unmonitor()
 	if err != nil {
 		return err
@@ -97,6 +116,12 @@ func (w *wrapperJobSupervisor) Unmonitor() error {
 // stopped while every other process is running; a starting or failing sibling
 // still wins, and a Director stop takes precedence over local stops.
 func (w *wrapperJobSupervisor) Status() string {
+	if w.rebootHooksInFlight() {
+		return "starting"
+	}
+	if rebootHooksFailed(w.fs, w.dirProvider) && !DirectorStopped(w.fs, w.dirProvider) {
+		return "failing"
+	}
 	stopped := w.locallyStoppedProcesses()
 	if len(stopped) == 0 || DirectorStopped(w.fs, w.dirProvider) {
 		return w.delegate.Status()
@@ -167,6 +192,7 @@ func (w *wrapperJobSupervisor) AddJob(jobName string, jobIndex int, configPath s
 	return w.delegate.AddJob(jobName, jobIndex, configPath)
 }
 func (w *wrapperJobSupervisor) RemoveAllJobs() error {
+	w.cancelRebootHooks()
 	return w.delegate.RemoveAllJobs()
 }
 func (w *wrapperJobSupervisor) MonitorJobFailures(handler JobFailureHandler) error {

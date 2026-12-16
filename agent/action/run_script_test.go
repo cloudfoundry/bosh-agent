@@ -11,6 +11,7 @@ import (
 	"github.com/cloudfoundry/bosh-agent/v2/agent/action"
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec"
 	fakeapplyspec "github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec/fakes"
+	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	boshscript "github.com/cloudfoundry/bosh-agent/v2/agent/script"
 	"github.com/cloudfoundry/bosh-agent/v2/agent/script/scriptfakes"
 )
@@ -114,5 +115,29 @@ var _ = Describe("RunScript", func() {
 				Expect(results).To(Equal(map[string]string{}))
 			})
 		})
+	})
+})
+
+var _ = Describe("RunJobScripts", func() {
+	It("runs the named script for exactly the given jobs in parallel, as the run_script action does", func() {
+		provider := &scriptfakes.FakeJobScriptProvider{}
+		parallelScript := &scriptfakes.FakeCancellableScript{}
+		parallelScript.RunReturns(errors.New("fake-pre-start-failed"))
+		provider.NewParallelScriptReturns(parallelScript)
+		provider.NewScriptStub = func(jobName, scriptName string, _ map[string]string) boshscript.Script {
+			script := &scriptfakes.FakeScript{}
+			script.TagReturns(jobName + "/" + scriptName)
+			return script
+		}
+
+		err := action.RunJobScripts(provider, []models.Job{{Name: "api"}, {Name: "worker"}}, "pre-start", nil)
+		Expect(err).To(MatchError("fake-pre-start-failed"))
+
+		Expect(provider.NewScriptCallCount()).To(Equal(2))
+		name, scripts := provider.NewParallelScriptArgsForCall(0)
+		Expect(name).To(Equal("pre-start"))
+		Expect(scripts).To(HaveLen(2))
+		Expect(scripts[0].Tag()).To(Equal("api/pre-start"))
+		Expect(scripts[1].Tag()).To(Equal("worker/pre-start"))
 	})
 })

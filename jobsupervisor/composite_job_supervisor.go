@@ -3,6 +3,7 @@
 package jobsupervisor
 
 import (
+	"context"
 	"sync"
 
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
@@ -75,9 +76,11 @@ func (s *compositeJobSupervisor) ConfigureBPMJob(name string, index int, path st
 	return nil
 }
 
-func (s *compositeJobSupervisor) RecoverBPMJobs(jobs []models.Job) error {
-	if recoverer, ok := s.systemd.(interface{ RecoverBPMJobs([]models.Job) error }); ok {
-		if err := recoverer.RecoverBPMJobs(jobs); err != nil {
+func (s *compositeJobSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
+	if recoverer, ok := s.systemd.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	}); ok {
+		if err := recoverer.RecoverBPMJobs(jobs, deferStart); err != nil {
 			return err
 		}
 	}
@@ -162,6 +165,20 @@ func (s *compositeJobSupervisor) Unmonitor() error {
 		return s.systemd.Unmonitor()
 	}
 	return nil
+}
+
+func (s *compositeJobSupervisor) StartBPMJobs() error {
+	if _, systemd := s.hasSupervisors(); !systemd {
+		return nil
+	}
+	return s.systemd.(bpmStarter).StartBPMJobs()
+}
+
+func (s *compositeJobSupervisor) WaitBPMJobsFirstTry(ctx context.Context) error {
+	if _, systemd := s.hasSupervisors(); !systemd {
+		return nil
+	}
+	return s.systemd.(bpmStarter).WaitBPMJobsFirstTry(ctx)
 }
 
 func (s *compositeJobSupervisor) Status() string {
