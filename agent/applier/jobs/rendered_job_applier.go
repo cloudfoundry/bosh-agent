@@ -180,12 +180,12 @@ func (s *renderedJobApplier) Configure(job models.Job, jobIndex int) (err error)
 	monitFilePath := path.Join(jobDir, "monit")
 	if supervisor == "bpm" {
 		bpmConfigPath := path.Join(jobDir, "config", "bpm.yml")
-		if !s.fs.FileExists(bpmConfigPath) {
-			return bosherr.Errorf("Job %s has supervisor bpm but no config/bpm.yml", job.Name)
-		}
 		if configurer, ok := s.jobSupervisor.(interface {
 			ConfigureBPMJob(string, int, string, []string) error
 		}); ok {
+			if !s.fs.FileExists(bpmConfigPath) {
+				return bosherr.Errorf("Job %s has supervisor bpm but no config/bpm.yml", job.Name)
+			}
 			return configurer.ConfigureBPMJob(job.Name, jobIndex, bpmConfigPath, job.StartsAfter)
 		}
 		if !s.fs.FileExists(monitFilePath) {

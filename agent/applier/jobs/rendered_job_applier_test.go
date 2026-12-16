@@ -428,6 +428,19 @@ var _ = Describe("renderedJobApplier", func() {
 			err := applier.Configure(job, 0)
 			Expect(err).To(MatchError(ContainSubstring(`unknown supervisor "mystery"`)))
 		})
+
+		It("uses Monit compatibility files for BPM jobs on unsupported platforms", func() {
+			job, bundle := buildJob(jobsBc)
+			job.Supervisor = "bpm"
+			job.SchemaVersion = "2.0"
+			bundle.GetDirPath = "/path/to/job"
+			Expect(fs.WriteFileString("/path/to/job/monit", "legacy conf")).To(Succeed())
+
+			Expect(applier.Configure(job, 0)).To(Succeed())
+			Expect(jobSupervisor.AddJobArgs).To(ConsistOf(fakejobsuper.AddJobArgs{
+				Name: job.Name, Index: 0, ConfigPath: "/path/to/job/monit",
+			}))
+		})
 	})
 
 	Describe("KeepOnly", func() {
