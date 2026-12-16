@@ -174,16 +174,35 @@ func TestStartFailsWhenTheDirectorStoppedTheInstance(t *testing.T) {
 	}
 }
 
-func TestStopOnADirectorStoppedInstanceIsANoOp(t *testing.T) {
-	fs, runner, dirs, ctl := setup(t)
+func TestForceStartOverridesADirectorStop(t *testing.T) {
+	fs, runner, _, ctl := setup(t)
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-stopped", ""); err != nil {
+		t.Fatal(err)
+	}
+	units := apiChk + " " + apiUnit
+	runner.on(showArgs+units,
+		"Id="+apiChk+"\nActiveState=active\nSubState=running\nJob=\nNRestarts=0\n\nId="+apiUnit+"\nActiveState=active\nSubState=running\nJob=\nNRestarts=0\n")
+	if err := ctl.Run([]string{"start", "--force", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.ran("systemctl start --no-block " + units) {
+		t.Fatalf("forced start ran %#v", runner.commands)
+	}
+	if !fs.FileExists("/var/vcap/data/bosh-agent/systemd-stopped") {
+		t.Fatal("a forced start must leave the Director stop intent in place")
+	}
+}
+
+func TestStopOnADirectorStoppedInstanceStillStops(t *testing.T) {
+	fs, runner, _, ctl := setup(t)
 	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-stopped", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := ctl.Run([]string{"stop", "api"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(runner.commands) != 0 || len(localStops(t, fs, dirs)) != 0 {
-		t.Fatalf("stop on a Director-stopped instance acted: %#v", runner.commands)
+	if !runner.ran("systemctl stop " + apiChk + " " + apiUnit) {
+		t.Fatalf("stop after a forced start must stop the job: %#v", runner.commands)
 	}
 }
 
@@ -245,7 +264,7 @@ func TestMonitWaitTimesOut(t *testing.T) {
 
 func TestRejectsUnknownJobsUnsupervisedJobsAndBadUsage(t *testing.T) {
 	_, runner, _, ctl := setup(t)
-	for _, args := range [][]string{{}, {"stop"}, {"restart", "api"}, {"stop", "api", "extra"}, {"stop", "missing"}, {"stop", "errand"}} {
+	for _, args := range [][]string{{}, {"stop"}, {"restart", "api"}, {"stop", "api", "extra"}, {"stop", "missing"}, {"stop", "errand"}, {"stop", "--force", "api"}, {"start", "--force"}, {"start", "--bogus", "api"}} {
 		if err := ctl.Run(args); err == nil {
 			t.Fatalf("%v: expected an error", args)
 		}

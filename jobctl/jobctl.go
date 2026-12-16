@@ -21,7 +21,7 @@ import (
 	boshdir "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
 )
 
-const Usage = "usage: bosh-job-ctl stop|start <job>"
+const Usage = "usage: bosh-job-ctl stop <job> | start [--force] <job>"
 
 type CmdRunner interface {
 	RunCommand(string, ...string) (string, string, int, error)
@@ -48,21 +48,24 @@ type target struct {
 }
 
 func (c Controller) Run(args []string) error {
-	if len(args) != 2 || args[0] != "stop" && args[0] != "start" {
+	force := len(args) == 3 && args[0] == "start" && args[1] == "--force"
+	if force {
+		args = []string{args[0], args[2]}
+	}
+	if len(args) != 2 || args[0] != "stop" && args[0] != "start" || strings.HasPrefix(args[1], "-") {
 		return bosherr.Error(Usage)
 	}
 	command, job := args[0], args[1]
-	if command == "start" && jobsupervisor.DirectorStopped(c.fs, c.dirProvider) {
-		return bosherr.Errorf("Cannot start job %s: the instance was stopped by the Director; use 'bosh start'", job)
+	// A Director stop wins over unattended callers such as BBR unlock scripts;
+	// --force is the break-glass override for someone debugging on the VM.
+	if command == "start" && !force && jobsupervisor.DirectorStopped(c.fs, c.dirProvider) {
+		return bosherr.Errorf("Cannot start job %s: the instance was stopped by the Director; use 'bosh start', or 'bosh-job-ctl start --force %s'", job, job)
 	}
 	t, err := c.target(job)
 	if err != nil {
 		return err
 	}
 	if command == "stop" {
-		if jobsupervisor.DirectorStopped(c.fs, c.dirProvider) {
-			return nil
-		}
 		return c.stop(t)
 	}
 	return c.start(t)
