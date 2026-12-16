@@ -85,10 +85,13 @@ func (l *lifecycle) must(err error) {
 	}
 }
 
-// apply mirrors the apply action: remove, configure every job, reload.
+// apply mirrors the applier: Apply removes all jobs and reloads, then the
+// start action's ConfigureJobs configures every job and reloads again.
 func (l *lifecycle) apply() {
 	l.t.Helper()
 	l.must(l.sup.RemoveAllJobs())
+	l.must(l.sup.Reload())
+	l.sup.(interface{ BeginJobConfiguration() }).BeginJobConfiguration()
 	configurer := l.sup.(interface {
 		ConfigureBPMJob(string, int, string, []string) error
 	})
@@ -479,4 +482,39 @@ func TestLifecycleAgentKilledAfterInventoryBeforeUnitsWereLoaded(t *testing.T) {
 			l.expectStatus("running")
 		}
 	}
+}
+
+func TestLifecycleApplyLeavesUnchangedJobsRunning(t *testing.T) {
+	l := newLifecycle(t)
+	l.running()
+	l.apply()
+	l.expectEvents()
+	if got := l.systemctl.State(apiUnit); got.ActiveState != "active" {
+		t.Fatalf("apply stopped an unchanged unit: %#v", got)
+	}
+	l.expectStatus("running")
+}
+
+func TestLifecycleApplyStopsOnlyRemovedJobs(t *testing.T) {
+	l := newLifecycle(t)
+	l.running()
+	l.jobs = l.jobs[:1]
+	stoppedWithFile := false
+	l.systemctl.BeforeCommand = func(command string) {
+		if strings.HasPrefix(command, "systemctl start") || strings.HasPrefix(command, "systemctl stop") {
+			l.event(command)
+		}
+		if command == "systemctl stop "+workerUnit {
+			stoppedWithFile = l.fs.FileExists("/run/systemd/system/" + workerUnit)
+		}
+	}
+	l.apply()
+	l.expectEvents("systemctl stop " + workerUnit)
+	if !stoppedWithFile || l.fs.FileExists("/run/systemd/system/"+workerUnit) {
+		t.Fatal("the removed job's unit was not stopped before its file was removed")
+	}
+	if got := l.systemctl.State(apiUnit); got.ActiveState != "active" {
+		t.Fatalf("apply stopped the kept job: %#v", got)
+	}
+	l.expectStatus("running")
 }

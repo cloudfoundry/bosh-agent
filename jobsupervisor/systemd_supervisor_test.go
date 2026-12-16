@@ -233,7 +233,7 @@ func TestSystemdSupervisorClearsStopIntentBeforeStarting(t *testing.T) {
 	}
 }
 
-func TestSystemdSupervisorStopsUnitsBeforeRemovingThem(t *testing.T) {
+func TestSystemdSupervisorStopsRemovedUnitsBeforeRemovingThem(t *testing.T) {
 	fs := fakesys.NewFakeFileSystem()
 	runner := fakesys.NewFakeCmdRunner()
 	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
@@ -254,11 +254,29 @@ func TestSystemdSupervisorStopsUnitsBeforeRemovingThem(t *testing.T) {
 	runner.SetCmdCallback("systemctl stop "+unit, func() {
 		checkedBeforeRemoval = fs.FileExists("/run/systemd/system/" + unit)
 	})
+	removeAllJobsThenReconfigure(t, supervisor, fs, runner, "/run/systemd/system/"+unit)
+	if !checkedBeforeRemoval || fs.FileExists("/run/systemd/system/"+unit) {
+		t.Fatal("unit file was not stopped before removal")
+	}
+}
+
+// removeAllJobsThenReconfigure mirrors an apply that drops every job: Apply's
+// RemoveAllJobs and Reload leave installed units alone, and the Reload after
+// the start action's (empty) job configuration removes them.
+func removeAllJobsThenReconfigure(t *testing.T, supervisor JobSupervisor, fs *fakesys.FakeFileSystem, runner *fakesys.FakeCmdRunner, unitPath string) {
+	t.Helper()
 	if err := supervisor.RemoveAllJobs(); err != nil {
 		t.Fatal(err)
 	}
-	if !checkedBeforeRemoval || fs.FileExists("/run/systemd/system/"+unit) {
-		t.Fatal("unit file was not stopped before removal")
+	if err := supervisor.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !fs.FileExists(unitPath) || len(runner.RunCommands) != 0 {
+		t.Fatalf("apply's RemoveAllJobs and Reload touched installed units: %#v", runner.RunCommands)
+	}
+	supervisor.(interface{ BeginJobConfiguration() }).BeginJobConfiguration()
+	if err := supervisor.Reload(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -278,9 +296,7 @@ func TestSystemdSupervisorRemovesOrphanedGeneratedUnitsWithoutInventory(t *testi
 	runner.SetCmdCallback("systemctl stop "+unit, func() {
 		checkedBeforeRemoval = fs.FileExists("/run/systemd/system/" + unit)
 	})
-	if err := supervisor.RemoveAllJobs(); err != nil {
-		t.Fatal(err)
-	}
+	removeAllJobsThenReconfigure(t, supervisor, fs, runner, "/run/systemd/system/"+unit)
 	if !checkedBeforeRemoval || fs.FileExists("/run/systemd/system/"+unit) {
 		t.Fatalf("orphaned generated unit was not stopped and removed (checked=%v, exists=%v, commands=%#v)", checkedBeforeRemoval, fs.FileExists("/run/systemd/system/"+unit), runner.RunCommands)
 	}

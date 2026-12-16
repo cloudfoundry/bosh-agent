@@ -31,14 +31,17 @@ type bpmJobRegistration struct {
 }
 
 type systemdJobSupervisor struct {
-	fs           boshsys.FileSystem
-	runner       systemctl
-	logger       boshlog.Logger
-	dirProvider  boshdir.Provider
-	mu           sync.Mutex
-	jobs         map[string]bpmJobRegistration
-	restarts     map[string]string
-	configured   bool
+	fs          boshsys.FileSystem
+	runner      systemctl
+	logger      boshlog.Logger
+	dirProvider boshdir.Provider
+	mu          sync.Mutex
+	jobs        map[string]bpmJobRegistration
+	restarts    map[string]string
+	configured  bool
+	// awaitingJobs is set by RemoveAllJobs until the next job configuration,
+	// so the apply step's Reload leaves the installed units alone.
+	awaitingJobs bool
 	firstTryPoll time.Duration
 }
 
@@ -61,6 +64,7 @@ func (s *systemdJobSupervisor) ConfigureBPMJob(jobName string, _ int, configPath
 	s.mu.Lock()
 	s.jobs[jobName] = bpmJobRegistration{config: config, startsAfter: append([]string(nil), startsAfter...)}
 	s.configured = true
+	s.awaitingJobs = false
 	s.mu.Unlock()
 	return nil
 }
@@ -169,6 +173,7 @@ func (s *systemdJobSupervisor) BeginJobConfiguration() {
 	s.mu.Lock()
 	s.jobs = make(map[string]bpmJobRegistration)
 	s.configured = true
+	s.awaitingJobs = false
 	s.mu.Unlock()
 }
 
@@ -176,8 +181,15 @@ func (s *systemdJobSupervisor) AddJob(jobName string, index int, configPath stri
 	return s.ConfigureBPMJob(jobName, index, configPath, nil)
 }
 
+// Reload writes the configured jobs' units, stopping and removing only units
+// of jobs no longer configured. Running units are left running: a changed
+// unit file takes effect on the next start the Director issues.
 func (s *systemdJobSupervisor) Reload() error {
 	s.mu.Lock()
+	if s.awaitingJobs {
+		s.mu.Unlock()
+		return nil
+	}
 	jobs := make(map[string]bpmJobRegistration, len(s.jobs))
 	for name, registration := range s.jobs {
 		jobs[name] = registration
@@ -441,55 +453,18 @@ func (s *systemdJobSupervisor) Processes() ([]Process, error) {
 func (s *systemdJobSupervisor) MonitorJobFailures(_ JobFailureHandler) error { return nil }
 func (s *systemdJobSupervisor) HealthRecorder(string)                        {}
 
+// RemoveAllJobs forgets the configured jobs without stopping their units or
+// removing their files, as the Monit supervisor's RemoveAllJobs leaves
+// processes running: the Director stops jobs before an apply when it needs
+// to. The Reload after the next job configuration removes units of jobs that
+// are gone.
 func (s *systemdJobSupervisor) RemoveAllJobs() error {
-	unitSet := make(map[string]struct{})
-	if s.fs.FileExists(s.inventoryPath()) {
-		contents, err := s.fs.ReadFile(s.inventoryPath())
-		if err != nil {
-			return bosherr.WrapError(err, "Reading systemd inventory")
-		}
-		var inventory map[string]SystemdUnitIdentity
-		if err := json.Unmarshal(contents, &inventory); err != nil {
-			return bosherr.WrapError(err, "Parsing systemd inventory")
-		}
-		for unit := range inventory {
-			unitSet[unit] = struct{}{}
-		}
-	}
-	files, err := s.fs.Glob(filepath.Join(systemdUnitDirectory, "bosh-job-*.service"))
-	if err != nil {
-		return bosherr.WrapError(err, "Finding generated systemd units before removal")
-	}
-	for _, file := range files {
-		unitSet[filepath.Base(file)] = struct{}{}
-	}
-	units := make([]string, 0, len(unitSet))
-	for unit := range unitSet {
-		units = append(units, unit)
-	}
-	sort.Strings(units)
-	if len(units) > 0 {
-		args := append([]string{"stop"}, units...)
-		if _, _, _, err := s.runner.RunCommand("systemctl", args...); err != nil {
-			return bosherr.WrapError(err, "Stopping systemd jobs before removal")
-		}
-	}
-	for _, unit := range units {
-		if err := s.fs.RemoveAll(filepath.Join(systemdUnitDirectory, unit)); err != nil {
-			return bosherr.WrapErrorf(err, "Removing systemd unit %s", unit)
-		}
-		if err := s.fs.RemoveAll(filepath.Join(systemdUnitDirectory, unit+".d")); err != nil {
-			return bosherr.WrapErrorf(err, "Removing systemd drop-ins for %s", unit)
-		}
-	}
 	s.mu.Lock()
 	s.jobs = make(map[string]bpmJobRegistration)
 	s.configured = true
+	s.awaitingJobs = true
 	s.mu.Unlock()
-	if err := s.fs.RemoveAll(s.loadedInventoryPath()); err != nil {
-		return err
-	}
-	return s.fs.RemoveAll(s.inventoryPath())
+	return nil
 }
 
 type systemdUnitState struct {
