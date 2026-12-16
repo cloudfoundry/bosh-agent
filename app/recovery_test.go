@@ -1,9 +1,11 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 	fakesys "github.com/cloudfoundry/bosh-utils/system/fakes"
 
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec"
@@ -21,12 +23,13 @@ type recoveringSupervisor struct {
 	deferStart *bool
 	runScript  func(string) error
 
-	monitStarts int
+	monitStarts   int
+	monitStartErr error
 }
 
 func (s *recoveringSupervisor) StartMonitJobs() error {
 	s.monitStarts++
-	return nil
+	return s.monitStartErr
 }
 
 func (s *recoveringSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
@@ -71,7 +74,7 @@ func recoveryFixture(t *testing.T, persistedBootID string, withSpec bool) (*fake
 
 func TestRecoveryAfterRebootRunsTheHooksForSchemaVersion2Jobs(t *testing.T) {
 	fs, specService, supervisor := recoveryFixture(t, "old-boot", true)
-	startHooks, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor)
+	startHooks, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor, boshlog.NewLogger(boshlog.LevelNone))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +115,7 @@ func TestRecoveryWithoutARebootOrWithADirectorStopRunsNoHooks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fs, specService, supervisor := recoveryFixture(t, "old-boot", true)
 			setup(fs)
-			startHooks, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor)
+			startHooks, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor, boshlog.NewLogger(boshlog.LevelNone))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +131,7 @@ func TestRecoveryWithoutARebootOrWithADirectorStopRunsNoHooks(t *testing.T) {
 
 func TestRecoveryOnAFreshVMOnlyRecordsTheBootID(t *testing.T) {
 	fs, specService, supervisor := recoveryFixture(t, "old-boot", false)
-	startHooks, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor)
+	startHooks, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor, boshlog.NewLogger(boshlog.LevelNone))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,10 +147,22 @@ func TestRecoveryOnAFreshVMOnlyRecordsTheBootID(t *testing.T) {
 // stops are cleared at boot (Q12), so the agent starts Monit's jobs again.
 func TestRecoveryAfterRebootStartsMonitJobs(t *testing.T) {
 	fs, specService, supervisor := recoveryFixture(t, "old-boot", true)
-	if _, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor); err != nil {
+	if _, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor, boshlog.NewLogger(boshlog.LevelNone)); err != nil {
 		t.Fatal(err)
 	}
 	if supervisor.monitStarts != 1 {
 		t.Fatalf("Monit jobs started %d times after a reboot, want 1", supervisor.monitStarts)
+	}
+}
+
+func TestRecoveryAfterRebootContinuesWhenMonitJobsFailToStart(t *testing.T) {
+	fs, specService, supervisor := recoveryFixture(t, "old-boot", true)
+	supervisor.monitStartErr = errors.New("monit unavailable")
+	startHooks, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor, boshlog.NewLogger(boshlog.LevelNone))
+	if err != nil {
+		t.Fatalf("a Monit start failure must not fail agent startup: %v", err)
+	}
+	if supervisor.monitStarts != 1 || startHooks == nil {
+		t.Fatalf("monitStarts=%d hooks scheduled=%v", supervisor.monitStarts, startHooks != nil)
 	}
 }

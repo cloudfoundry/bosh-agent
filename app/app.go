@@ -170,7 +170,7 @@ func (app *app) Setup(opts Options) error {
 	if err != nil {
 		return bosherr.WrapError(err, "Getting job supervisor")
 	}
-	startRebootHooks, err := recoverJobs(app.fs, app.dirProvider, specService, specFilePath, kernelBootIDPath, jobSupervisor)
+	startRebootHooks, err := recoverJobs(app.fs, app.dirProvider, specService, specFilePath, kernelBootIDPath, jobSupervisor, app.logger)
 	if err != nil {
 		return err
 	}
@@ -277,6 +277,7 @@ func recoverJobs(
 	specService boshas.V1Service,
 	specFilePath, bootIDPath string,
 	jobSupervisor boshjobsuper.JobSupervisor,
+	logger boshlog.Logger,
 ) (func(boshscript.JobScriptProvider), error) {
 	rebooted, err := boshjobsuper.DetectReboot(fs, dirProvider, bootIDPath)
 	if err != nil {
@@ -301,10 +302,12 @@ func recoverJobs(
 	// Monit restores a `monit stop` from its own state file across a reboot,
 	// but bosh-job-ctl local stops are cleared at boot (Q12), so start every
 	// Monit job unless the Director stopped the instance. The agent isn't on
-	// NATS yet, so no Director action can race this.
+	// NATS yet, so no Director action can race this. A failure is logged, not
+	// fatal: agent startup must not depend on Monit, the jobs then report
+	// failing, and a Director start repairs them.
 	if monitStarter, ok := jobSupervisor.(interface{ StartMonitJobs() error }); ok && runRebootHooks {
 		if err := monitStarter.StartMonitJobs(); err != nil {
-			return nil, bosherr.WrapError(err, "Starting Monit jobs after reboot")
+			logger.Error("app", "Starting Monit jobs after reboot: %s", err)
 		}
 	}
 	starter, ok := jobSupervisor.(interface {
