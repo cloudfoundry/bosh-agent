@@ -137,6 +137,25 @@ func init() { //nolint:funlen,gochecknoinits
 			Expect(app.GetPlatform().GetDevicePathResolver()).To(Equal(devicepathresolver.NewIdentityDevicePathResolver()))
 		})
 
+		It("links bosh-job-ctl to the installed agent binary so scripts can call it", func() {
+			agentBinary := filepath.Join(baseDir, "bosh", "bin", "bosh-agent")
+			Expect(os.MkdirAll(filepath.Dir(agentBinary), 0755)).To(Succeed())
+			Expect(os.WriteFile(agentBinary, []byte{}, 0755)).To(Succeed()) //nolint:gosec
+
+			Expect(app.Setup(opts)).To(Succeed())
+
+			target, err := os.Readlink(filepath.Join(baseDir, "bosh", "bin", "bosh-job-ctl"))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(target).To(Equal(agentBinary))
+		})
+
+		It("does not create bosh-job-ctl without an installed agent binary", func() {
+			Expect(app.Setup(opts)).To(Succeed())
+
+			_, err := os.Lstat(filepath.Join(baseDir, "bosh", "bin", "bosh-job-ctl"))
+			Expect(os.IsNotExist(err)).To(BeTrue())
+		})
+
 		Context("when DevicePathResolutionType is 'virtio'", func() {
 			BeforeEach(func() {
 				agentConfJSON = `{

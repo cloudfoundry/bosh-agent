@@ -1,0 +1,264 @@
+package jobctl_test
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	fakesys "github.com/cloudfoundry/bosh-utils/system/fakes"
+
+	"github.com/cloudfoundry/bosh-agent/v2/jobctl"
+	"github.com/cloudfoundry/bosh-agent/v2/jobsupervisor"
+	boshdir "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
+)
+
+// scriptedRunner returns queued outputs per command line (the last repeats)
+// and records every command.
+type scriptedRunner struct {
+	mu       sync.Mutex
+	outputs  map[string][]string
+	errs     map[string]error
+	commands []string
+}
+
+func newScriptedRunner() *scriptedRunner {
+	return &scriptedRunner{outputs: map[string][]string{}, errs: map[string]error{}}
+}
+
+func (r *scriptedRunner) on(command string, outputs ...string) { r.outputs[command] = outputs }
+
+func (r *scriptedRunner) RunCommand(name string, args ...string) (string, string, int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	command := strings.Join(append([]string{name}, args...), " ")
+	r.commands = append(r.commands, command)
+	if err := r.errs[command]; err != nil {
+		return "", err.Error(), 1, err
+	}
+	outputs := r.outputs[command]
+	if len(outputs) == 0 {
+		return "", "", 0, nil
+	}
+	out := outputs[0]
+	if len(outputs) > 1 {
+		r.outputs[command] = outputs[1:]
+	}
+	return out, "", 0, nil
+}
+
+func (r *scriptedRunner) ran(command string) bool {
+	for _, c := range r.commands {
+		if c == command {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	apiUnit    = "bosh-job-api.web.service"
+	apiChk     = "bosh-job-api.chk.service"
+	workerUnit = "bosh-job-worker.web.service"
+	showArgs   = "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts "
+	monit      = "/var/vcap/bosh/bin/monit"
+)
+
+func setup(t *testing.T) (*fakesys.FakeFileSystem, *scriptedRunner, boshdir.Provider, jobctl.Controller) {
+	t.Helper()
+	fs := fakesys.NewFakeFileSystem()
+	dirs := boshdir.NewProvider("/var/vcap")
+	spec := `{"job":{"templates":[` +
+		`{"name":"api","version":"1","schema_version":"2.0","supervisor":"bpm"},` +
+		`{"name":"worker","version":"1","schema_version":"2.0","supervisor":"bpm"},` +
+		`{"name":"db","version":"1"},` +
+		`{"name":"errand","version":"1","schema_version":"2.0","supervisor":"none"}]},` +
+		`"rendered_templates_archive":{"sha1":"s","blobstore_id":"b"}}`
+	if err := fs.WriteFileString("/var/vcap/bosh/spec.json", spec); err != nil {
+		t.Fatal(err)
+	}
+	inventory := fmt.Sprintf(`{%q:{"job":"api","process":"web"},%q:{"job":"api","process":"chk"},%q:{"job":"worker","process":"web"}}`, apiUnit, apiChk, workerUnit)
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-units.json", inventory); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/var/vcap/jobs/db/monit", "check process postgres\n  with pidfile /x\n  group vcap\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileString("/var/vcap/jobs/db/backup.monit", "check process \"pg-backup\" with pidfile /y\n  group vcap\ncheck file pg-conf with path /z\n"); err != nil {
+		t.Fatal(err)
+	}
+	fs.SetGlob("/var/vcap/jobs/db/*.monit", []string{"/var/vcap/jobs/db/backup.monit"})
+	runner := newScriptedRunner()
+	return fs, runner, dirs, jobctl.New(fs, runner, dirs, time.Millisecond, time.Second)
+}
+
+func localStops(t *testing.T, fs *fakesys.FakeFileSystem, dirs boshdir.Provider) []jobsupervisor.LocalStop {
+	t.Helper()
+	stops, err := jobsupervisor.ReadLocalStops(fs, dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stops
+}
+
+func TestStopSystemdJobRecordsLocalStopAndStopsOnlyItsUnits(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	if err := ctl.Run([]string{"stop", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	stops := localStops(t, fs, dirs)
+	if len(stops) != 1 || stops[0].Job != "api" || strings.Join(stops[0].Processes, ",") != "api/chk,api/web" {
+		t.Fatalf("local stop record = %#v", stops)
+	}
+	if strings.Join(runner.commands, "\n") != "systemctl stop "+apiChk+" "+apiUnit {
+		t.Fatalf("stop ran %#v", runner.commands)
+	}
+}
+
+func TestStartSystemdJobClearsLocalStopAndWaitsForFirstTry(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	if err := jobsupervisor.WriteLocalStop(fs, dirs, jobsupervisor.LocalStop{Job: "api", Processes: []string{"api/web"}}); err != nil {
+		t.Fatal(err)
+	}
+	units := apiChk + " " + apiUnit
+	runner.on(showArgs+units,
+		"Id="+apiChk+"\nActiveState=activating\nSubState=start\nJob=1\nNRestarts=0\n\nId="+apiUnit+"\nActiveState=inactive\nSubState=dead\nJob=2\nNRestarts=0\n",
+		"Id="+apiChk+"\nActiveState=active\nSubState=running\nJob=\nNRestarts=0\n\nId="+apiUnit+"\nActiveState=active\nSubState=running\nJob=\nNRestarts=0\n",
+	)
+	if err := ctl.Run([]string{"start", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(localStops(t, fs, dirs)) != 0 {
+		t.Fatal("start left the local stop in place")
+	}
+	if !runner.ran("systemctl reset-failed "+units) || !runner.ran("systemctl start --no-block "+units) {
+		t.Fatalf("start ran %#v", runner.commands)
+	}
+	for _, command := range runner.commands {
+		if strings.Contains(command, workerUnit) || strings.Contains(command, "bosh-jobs.target") {
+			t.Fatalf("start touched units outside the job: %q", command)
+		}
+	}
+}
+
+func TestStartSystemdJobFailsWhenAUnitFailsItsFirstTry(t *testing.T) {
+	_, runner, _, ctl := setup(t)
+	runner.on(showArgs+apiChk+" "+apiUnit,
+		"Id="+apiChk+"\nActiveState=active\nSubState=running\nJob=\nNRestarts=0\n\nId="+apiUnit+"\nActiveState=activating\nSubState=auto-restart\nJob=\nNRestarts=0\n")
+	err := ctl.Run([]string{"start", "api"})
+	if err == nil || !strings.Contains(err.Error(), apiUnit) {
+		t.Fatalf("want first-try failure naming %s, got %v", apiUnit, err)
+	}
+}
+
+func TestStartFailsWhenTheDirectorStoppedTheInstance(t *testing.T) {
+	for _, marker := range []string{"/var/vcap/data/bosh-agent/systemd-stopped", "/var/vcap/monit/stopped"} {
+		fs, runner, dirs, ctl := setup(t)
+		if err := fs.WriteFileString(marker, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := jobsupervisor.WriteLocalStop(fs, dirs, jobsupervisor.LocalStop{Job: "api"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, job := range []string{"api", "db"} {
+			err := ctl.Run([]string{"start", job})
+			if err == nil || !strings.Contains(err.Error(), "stopped by the Director") {
+				t.Fatalf("%s: want Director-stop error, got %v", marker, err)
+			}
+		}
+		if len(runner.commands) != 0 || len(localStops(t, fs, dirs)) != 1 {
+			t.Fatalf("refused start still acted: %#v", runner.commands)
+		}
+	}
+}
+
+func TestStopOnADirectorStoppedInstanceIsANoOp(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-stopped", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctl.Run([]string{"stop", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.commands) != 0 || len(localStops(t, fs, dirs)) != 0 {
+		t.Fatalf("stop on a Director-stopped instance acted: %#v", runner.commands)
+	}
+}
+
+func TestStopMonitJobStopsItsServicesAndWaitsForMonitSummary(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	runner.on(monit+" summary",
+		"The Monit daemon 5.2.5 uptime: 3m\n\nProcess 'postgres'                  running\nProcess 'pg-backup'                 not monitored - stop pending\nFile 'pg-conf'                      accessible\nProcess 'other'                     running\n",
+		"Process 'postgres'                  not monitored\nProcess 'pg-backup'                 not monitored\nFile 'pg-conf'                      not monitored\nProcess 'other'                     running\n",
+	)
+	if err := ctl.Run([]string{"stop", "db"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range []string{"postgres", "pg-backup", "pg-conf"} {
+		if !runner.ran(monit + " stop " + service) {
+			t.Fatalf("did not stop %s: %#v", service, runner.commands)
+		}
+	}
+	if runner.ran(monit + " stop other") {
+		t.Fatal("stopped a service of another job")
+	}
+	stops := localStops(t, fs, dirs)
+	if len(stops) != 1 || strings.Join(stops[0].Processes, ",") != "pg-backup,pg-conf,postgres" {
+		t.Fatalf("local stop record = %#v", stops)
+	}
+	if strings.Count(strings.Join(runner.commands, "\n"), "summary") != 2 {
+		t.Fatalf("did not wait for monit summary: %#v", runner.commands)
+	}
+}
+
+func TestStartMonitJobWaitsUntilRunningAndReportsFailures(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	if err := jobsupervisor.WriteLocalStop(fs, dirs, jobsupervisor.LocalStop{Job: "db"}); err != nil {
+		t.Fatal(err)
+	}
+	runner.on(monit+" summary",
+		"Process 'postgres' not monitored - start pending\nProcess 'pg-backup' initializing\nFile 'pg-conf' not monitored\n",
+		"Process 'postgres' running\nProcess 'pg-backup' running\nFile 'pg-conf' accessible\n",
+	)
+	if err := ctl.Run([]string{"start", "db"}); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.ran(monit+" start postgres") || len(localStops(t, fs, dirs)) != 0 {
+		t.Fatalf("start did not start services or clear the record: %#v", runner.commands)
+	}
+
+	runner.on(monit+" summary", "Process 'postgres' Execution failed\nProcess 'pg-backup' running\nFile 'pg-conf' accessible\n")
+	if err := ctl.Run([]string{"start", "db"}); err == nil || !strings.Contains(err.Error(), "postgres") {
+		t.Fatalf("want failure naming postgres, got %v", err)
+	}
+}
+
+func TestMonitWaitTimesOut(t *testing.T) {
+	_, runner, _, ctl := setup(t)
+	runner.on(monit+" summary", "Process 'postgres' running\nProcess 'pg-backup' running\nFile 'pg-conf' accessible\n")
+	if err := ctl.Run([]string{"stop", "db"}); err == nil || !strings.Contains(err.Error(), "Timed out") {
+		t.Fatalf("want timeout, got %v", err)
+	}
+}
+
+func TestRejectsUnknownJobsUnsupervisedJobsAndBadUsage(t *testing.T) {
+	_, runner, _, ctl := setup(t)
+	for _, args := range [][]string{{}, {"stop"}, {"restart", "api"}, {"stop", "api", "extra"}, {"stop", "missing"}, {"stop", "errand"}} {
+		if err := ctl.Run(args); err == nil {
+			t.Fatalf("%v: expected an error", args)
+		}
+	}
+	if len(runner.commands) != 0 {
+		t.Fatalf("rejected commands still acted: %#v", runner.commands)
+	}
+}
+
+func TestSystemdStopFailureIsReported(t *testing.T) {
+	_, runner, _, ctl := setup(t)
+	runner.errs["systemctl stop "+apiChk+" "+apiUnit] = errors.New("boom")
+	if err := ctl.Run([]string{"stop", "api"}); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("want stop failure, got %v", err)
+	}
+}

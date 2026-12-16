@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"code.cloudfoundry.org/clock"
@@ -118,6 +119,9 @@ func (app *app) Setup(opts Options) error {
 	)
 	if err = boot.Run(); err != nil {
 		return bosherr.WrapError(err, "Running bootstrap")
+	}
+	if err = app.linkJobCtl(); err != nil {
+		return bosherr.WrapError(err, "Linking bosh-job-ctl")
 	}
 
 	// For storing large non-sensitive blobs
@@ -260,6 +264,19 @@ func (app *app) Setup(opts Options) error {
 	)
 
 	return nil
+}
+
+// linkJobCtl installs /var/vcap/bosh/bin/bosh-job-ctl as a link to the agent
+// binary, which dispatches on its name, so stemcells need no extra install step.
+func (app *app) linkJobCtl() error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	agentBinary := filepath.Join(app.dirProvider.BoshBinDir(), "bosh-agent")
+	if !app.fs.FileExists(agentBinary) {
+		return nil
+	}
+	return app.fs.Symlink(agentBinary, filepath.Join(app.dirProvider.BoshBinDir(), "bosh-job-ctl"))
 }
 
 func (app *app) Run() error {

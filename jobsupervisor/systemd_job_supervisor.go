@@ -29,11 +29,6 @@ type bpmJobRegistration struct {
 	startsAfter []string
 }
 
-type systemdUnitIdentity struct {
-	Job     string `json:"job"`
-	Process string `json:"process"`
-}
-
 type systemdJobSupervisor struct {
 	fs          boshsys.FileSystem
 	runner      systemctl
@@ -43,10 +38,6 @@ type systemdJobSupervisor struct {
 	jobs        map[string]bpmJobRegistration
 	restarts    map[string]string
 	configured  bool
-}
-
-type systemctl interface {
-	RunCommand(string, ...string) (string, string, int, error)
 }
 
 func NewSystemdJobSupervisor(fs boshsys.FileSystem, runner systemctl, logger boshlog.Logger, dirProvider boshdir.Provider) JobSupervisor {
@@ -108,9 +99,38 @@ func (s *systemdJobSupervisor) RecoverBPMJobs(jobs []models.Job) error {
 		return err
 	}
 	if !s.fs.FileExists(s.stopIntentPath()) {
-		return s.Start()
+		return s.startRecovered()
 	}
 	return nil
+}
+
+// startRecovered starts every unit except those of locally stopped jobs
+// (bosh-job-ctl stop), which only a Director start or bosh-job-ctl start may
+// start again.
+func (s *systemdJobSupervisor) startRecovered() error {
+	stops, err := ReadLocalStops(s.fs, s.dirProvider)
+	if err != nil {
+		return err
+	}
+	stopped := make(map[string]bool)
+	for _, stop := range stops {
+		for _, process := range stop.Processes {
+			stopped[process] = true
+		}
+	}
+	if len(stopped) == 0 {
+		return s.Start()
+	}
+	var units []string
+	for _, unit := range s.units() {
+		if !stopped[s.identity(unit)] {
+			units = append(units, unit)
+		}
+	}
+	if len(units) == 0 {
+		return nil
+	}
+	return s.start(units)
 }
 
 func (s *systemdJobSupervisor) inventoryMatches(units []string) bool {
@@ -118,7 +138,7 @@ func (s *systemdJobSupervisor) inventoryMatches(units []string) bool {
 	if err != nil {
 		return false
 	}
-	var inventory map[string]systemdUnitIdentity
+	var inventory map[string]SystemdUnitIdentity
 	if err := json.Unmarshal(contents, &inventory); err != nil || len(inventory) != len(units) {
 		return false
 	}
@@ -160,7 +180,7 @@ func (s *systemdJobSupervisor) Reload() error {
 	s.mu.Unlock()
 
 	unitContents := make(map[string]string)
-	identities := make(map[string]systemdUnitIdentity)
+	identities := make(map[string]SystemdUnitIdentity)
 	processNames := make(map[string]map[string]bpmProcess)
 	for jobName, registration := range jobs {
 		processNames[jobName] = make(map[string]bpmProcess, len(registration.config.Processes))
@@ -186,7 +206,7 @@ func (s *systemdJobSupervisor) Reload() error {
 				return bosherr.WrapErrorf(err, "Generating systemd unit for %s/%s", jobName, process.Name)
 			}
 			unitContents[systemdUnitName(jobName, process.Name)] = content
-			identities[systemdUnitName(jobName, process.Name)] = systemdUnitIdentity{Job: jobName, Process: process.Name}
+			identities[systemdUnitName(jobName, process.Name)] = SystemdUnitIdentity{Job: jobName, Process: process.Name}
 		}
 	}
 	if err := validateStartsAfter(jobs); err != nil {
@@ -238,6 +258,10 @@ func (s *systemdJobSupervisor) Start() error {
 	if !hasJobs {
 		return nil
 	}
+	return s.start([]string{systemdJobsTarget})
+}
+
+func (s *systemdJobSupervisor) start(startNames []string) error {
 	for _, unit := range s.units() {
 		if err := s.fs.RemoveAll(filepath.Join(systemdUnitDirectory, unit+".d", "agent-drain.conf")); err != nil {
 			return bosherr.WrapErrorf(err, "Clearing drain drop-in for %s", unit)
@@ -254,8 +278,9 @@ func (s *systemdJobSupervisor) Start() error {
 	if err := s.fs.RemoveAll(s.stopIntentPath()); err != nil {
 		return bosherr.WrapError(err, "Clearing systemd stop intent")
 	}
-	if _, _, _, err := s.runner.RunCommand("systemctl", "start", "--no-block", systemdJobsTarget); err != nil {
-		return bosherr.WrapError(err, "Starting systemd jobs target")
+	startArgs := append([]string{"start", "--no-block"}, startNames...)
+	if _, _, _, err := s.runner.RunCommand("systemctl", startArgs...); err != nil {
+		return bosherr.WrapError(err, "Starting systemd jobs")
 	}
 	s.mu.Lock()
 	s.restarts = make(map[string]string)
@@ -396,7 +421,7 @@ func (s *systemdJobSupervisor) RemoveAllJobs() error {
 		if err != nil {
 			return bosherr.WrapError(err, "Reading systemd inventory")
 		}
-		var inventory map[string]systemdUnitIdentity
+		var inventory map[string]SystemdUnitIdentity
 		if err := json.Unmarshal(contents, &inventory); err != nil {
 			return bosherr.WrapError(err, "Parsing systemd inventory")
 		}
@@ -573,14 +598,14 @@ func (s *systemdJobSupervisor) writeAtomic(path, contents string) error {
 	return nil
 }
 
-func (s *systemdJobSupervisor) removeStaleUnits(current map[string]systemdUnitIdentity) error {
+func (s *systemdJobSupervisor) removeStaleUnits(current map[string]SystemdUnitIdentity) error {
 	prior := make(map[string]struct{})
 	if s.fs.FileExists(s.inventoryPath()) {
 		data, err := s.fs.ReadFile(s.inventoryPath())
 		if err != nil {
 			return bosherr.WrapError(err, "Reading prior systemd inventory")
 		}
-		var inventory map[string]systemdUnitIdentity
+		var inventory map[string]SystemdUnitIdentity
 		if err := json.Unmarshal(data, &inventory); err != nil {
 			return bosherr.WrapError(err, "Parsing prior systemd inventory")
 		}
@@ -630,7 +655,7 @@ func (s *systemdJobSupervisor) bpmPath() string {
 }
 
 func (s *systemdJobSupervisor) inventoryPath() string {
-	return filepath.Join(s.dirProvider.DataDir(), "bosh-agent", "systemd-units.json")
+	return SystemdInventoryPath(s.dirProvider)
 }
 
 func (s *systemdJobSupervisor) loadedInventoryPath() string {
@@ -638,7 +663,7 @@ func (s *systemdJobSupervisor) loadedInventoryPath() string {
 }
 
 func (s *systemdJobSupervisor) stopIntentPath() string {
-	return filepath.Join(s.dirProvider.DataDir(), "bosh-agent", "systemd-stopped")
+	return SystemdStopIntentPath(s.dirProvider)
 }
 
 func validateStartsAfter(jobs map[string]bpmJobRegistration) error {
