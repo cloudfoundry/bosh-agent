@@ -10,9 +10,9 @@ import (
 )
 
 type bpmProcess struct {
-	Name           string        `yaml:"name"`
-	ReadyTimeout   time.Duration `yaml:"ready_timeout"`
-	RestartsOnExit []string      `yaml:"restarts_on_exit"`
+	Name           string   `yaml:"name"`
+	ReadyTimeout   string   `yaml:"ready_timeout"`
+	RestartsOnExit []string `yaml:"restarts_on_exit"`
 }
 
 type bpmConfig struct {
@@ -53,12 +53,12 @@ func generateSystemdUnit(jobName string, process bpmProcess, bpmPath string, aft
 	if err != nil {
 		return "", err
 	}
-	timeout := process.ReadyTimeout
-	if timeout == 0 {
-		timeout = 5 * time.Minute
-	}
-	if timeout < 0 {
-		return "", fmt.Errorf("process %q has a negative ready_timeout", process.Name)
+	timeout := "5m"
+	if process.ReadyTimeout != "" {
+		timeout = process.ReadyTimeout
+		if _, err := time.ParseDuration(timeout); err != nil {
+			return "", fmt.Errorf("process %q has invalid ready_timeout %q", process.Name, timeout)
+		}
 	}
 	unitName := systemdUnitName(jobName, process.Name)
 	var after, partOf strings.Builder
@@ -91,5 +91,5 @@ TimeoutStopSec=20s
 Restart=always
 RestartSec=10s
 StartLimitIntervalSec=0
-`, jobName, process.Name, unitName, after.String(), partOf.String(), timeout.String(), bpmArg, jobArg, processArg, bpmArg, jobArg, processArg), nil
+`, jobName, process.Name, unitName, after.String(), partOf.String(), timeout, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg), nil
 }
