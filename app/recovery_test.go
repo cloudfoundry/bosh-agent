@@ -20,6 +20,13 @@ type recoveringSupervisor struct {
 	recovered  []models.Job
 	deferStart *bool
 	runScript  func(string) error
+
+	monitStarts int
+}
+
+func (s *recoveringSupervisor) StartMonitJobs() error {
+	s.monitStarts++
+	return nil
 }
 
 func (s *recoveringSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
@@ -112,6 +119,9 @@ func TestRecoveryWithoutARebootOrWithADirectorStopRunsNoHooks(t *testing.T) {
 			if startHooks != nil || supervisor.deferStart == nil || *supervisor.deferStart {
 				t.Fatalf("hooks scheduled=%v deferStart=%v", startHooks != nil, supervisor.deferStart)
 			}
+			if supervisor.monitStarts != 0 {
+				t.Fatal("Monit jobs were started without a reboot or despite a Director stop")
+			}
 		})
 	}
 }
@@ -122,10 +132,22 @@ func TestRecoveryOnAFreshVMOnlyRecordsTheBootID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if startHooks != nil || supervisor.deferStart != nil {
-		t.Fatal("a VM without a committed spec must not recover or run hooks")
+	if startHooks != nil || supervisor.deferStart != nil || supervisor.monitStarts != 0 {
+		t.Fatal("a VM without a committed spec must not recover, start Monit jobs or run hooks")
 	}
 	if got, err := fs.ReadFileString("/var/vcap/data/bosh-agent/boot-id"); err != nil || got != "new-boot" {
 		t.Fatalf("boot ID not recorded: %q %v", got, err)
+	}
+}
+
+// Monit 5.2.5 keeps a bosh-job-ctl (monit) stop across a reboot, but local
+// stops are cleared at boot (Q12), so the agent starts Monit's jobs again.
+func TestRecoveryAfterRebootStartsMonitJobs(t *testing.T) {
+	fs, specService, supervisor := recoveryFixture(t, "old-boot", true)
+	if _, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor); err != nil {
+		t.Fatal(err)
+	}
+	if supervisor.monitStarts != 1 {
+		t.Fatalf("Monit jobs started %d times after a reboot, want 1", supervisor.monitStarts)
 	}
 }

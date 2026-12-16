@@ -138,6 +138,22 @@ func (m monitJobSupervisor) incarnationChanged(incarnation int) bool {
 }
 
 func (m monitJobSupervisor) Start() error {
+	if err := m.StartMonitJobs(); err != nil {
+		return err
+	}
+
+	err := m.fs.RemoveAll(m.stoppedFilePath())
+	if err != nil {
+		return bosherr.WrapError(err, "Removing stopped File")
+	}
+
+	return nil
+}
+
+// StartMonitJobs starts every service in group vcap without touching the
+// Director's stopped marker. After a reboot it starts jobs Monit kept
+// stopped from a bosh-job-ctl (monit) stop, which Q12 clears at boot.
+func (m monitJobSupervisor) StartMonitJobs() error {
 	services, err := m.client.ServicesInGroup("vcap")
 	if err != nil {
 		return bosherr.WrapError(err, "Getting vcap services")
@@ -149,11 +165,6 @@ func (m monitJobSupervisor) Start() error {
 		if err != nil {
 			return bosherr.WrapErrorf(err, "Starting service %s", service)
 		}
-	}
-
-	err = m.fs.RemoveAll(m.stoppedFilePath())
-	if err != nil {
-		return bosherr.WrapError(err, "Removing stopped File")
 	}
 
 	return nil

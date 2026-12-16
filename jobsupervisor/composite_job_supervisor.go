@@ -167,6 +167,15 @@ func (s *compositeJobSupervisor) Unmonitor() error {
 	return nil
 }
 
+// StartMonitJobs starts the Monit jobs after a reboot; systemd jobs are left
+// to the reboot sequence.
+func (s *compositeJobSupervisor) StartMonitJobs() error {
+	if monit, _ := s.hasSupervisors(); !monit {
+		return nil
+	}
+	return s.monit.(interface{ StartMonitJobs() error }).StartMonitJobs()
+}
+
 func (s *compositeJobSupervisor) StartBPMJobs() error {
 	if _, systemd := s.hasSupervisors(); !systemd {
 		return nil

@@ -61,6 +61,15 @@ func (w *wrapperJobSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool
 	return nil
 }
 
+// StartMonitJobs starts the delegate's Monit jobs after a reboot. It isn't a
+// Director action, so it leaves stop state alone.
+func (w *wrapperJobSupervisor) StartMonitJobs() error {
+	if starter, ok := w.delegate.(interface{ StartMonitJobs() error }); ok {
+		return starter.StartMonitJobs()
+	}
+	return nil
+}
+
 func (w *wrapperJobSupervisor) Reload() error {
 	w.cancelRebootHooks()
 	return w.delegate.Reload()

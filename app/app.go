@@ -298,6 +298,15 @@ func recoverJobs(
 			return nil, bosherr.WrapError(err, "Recovering systemd jobs")
 		}
 	}
+	// Monit restores a `monit stop` from its own state file across a reboot,
+	// but bosh-job-ctl local stops are cleared at boot (Q12), so start every
+	// Monit job unless the Director stopped the instance. The agent isn't on
+	// NATS yet, so no Director action can race this.
+	if monitStarter, ok := jobSupervisor.(interface{ StartMonitJobs() error }); ok && runRebootHooks {
+		if err := monitStarter.StartMonitJobs(); err != nil {
+			return nil, bosherr.WrapError(err, "Starting Monit jobs after reboot")
+		}
+	}
 	starter, ok := jobSupervisor.(interface {
 		StartRebootHooks(func(string) error) <-chan struct{}
 	})

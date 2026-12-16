@@ -144,6 +144,11 @@ var _ = Describe("WrapperJobSupervisor", func() {
 		}))
 	})
 
+	It("StartMonitJobs is a no-op for a supervisor without Monit jobs", func() {
+		Expect(wrapper.(interface{ StartMonitJobs() error }).StartMonitJobs()).To(Succeed())
+		Expect(fakeSupervisor.Started).To(BeFalse())
+	})
+
 	It("RemoveAllJobs should delegate to the underlying job supervisor", func() {
 		fakeSupervisor.RemovedAllJobsErr = errors.New("BOOM")
 		err := wrapper.RemoveAllJobs()
