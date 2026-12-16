@@ -313,6 +313,10 @@ func recoverJobs(
 	if !runRebootHooks || !ok {
 		return nil, nil
 	}
+	// Hooks rerun for every schema_version >= 2 job, but only systemd jobs
+	// wait for the pre-start barrier: v2 jobs with supervisor: monit are
+	// already started by Monit restoring its state (and by StartMonitJobs
+	// above), so their pre-start can run after their processes start.
 	hookJobs, err := boshjobsuper.RebootHookJobs(jobs)
 	if err != nil {
 		return nil, err
