@@ -456,3 +456,61 @@ func TestSystemdSupervisorStatusAggregatesEveryUnit(t *testing.T) {
 		})
 	}
 }
+
+func TestSystemdSupervisorReloadOrdersOnlyAfterSystemdJobs(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	runner.AddCmdResult("systemctl daemon-reload", fakesys.FakeCmdResult{Sticky: true})
+	for _, job := range []string{"director", "postgres"} {
+		if err := fs.WriteFileString("/jobs/"+job+"/config/bpm.yml", "processes:\n- name: web\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap")).(*systemdJobSupervisor)
+	if err := supervisor.ConfigureBPMJob("director", 0, "/jobs/director/config/bpm.yml", []string{"nats", "postgres", "absent"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisor.ConfigureBPMJob("postgres", 1, "/jobs/postgres/config/bpm.yml", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisor.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := fs.ReadFileString("/run/systemd/system/" + systemdUnitName("director", "web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after []string
+	for _, line := range strings.Split(contents, "\n") {
+		if strings.HasPrefix(line, "After=") {
+			after = append(after, line)
+		}
+	}
+	if strings.Join(after, "|") != "After="+systemdUnitName("postgres", "web") {
+		t.Fatalf("After= lines = %q, want only postgres's unit", after)
+	}
+}
+
+func TestSystemdSupervisorReloadRejectsCycleBeforeWritingUnits(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	for _, job := range []string{"a", "b"} {
+		if err := fs.WriteFileString("/jobs/"+job+"/config/bpm.yml", "processes:\n- name: web\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap")).(*systemdJobSupervisor)
+	if err := supervisor.ConfigureBPMJob("a", 0, "/jobs/a/config/bpm.yml", []string{"b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisor.ConfigureBPMJob("b", 1, "/jobs/b/config/bpm.yml", []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	err := supervisor.Reload()
+	if err == nil || !strings.Contains(err.Error(), "starts_after cycle: a -> b -> a") {
+		t.Fatalf("Reload() error = %v, want the cycle named", err)
+	}
+	if fs.FileExists("/run/systemd/system/"+systemdUnitName("a", "web")) || fs.FileExists("/run/systemd/system/"+systemdJobsTarget) || len(runner.RunCommands) != 0 {
+		t.Fatalf("a rejected cycle wrote units or ran systemctl: %#v", runner.RunCommands)
+	}
+}

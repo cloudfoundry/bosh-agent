@@ -2,6 +2,7 @@ package jobsupervisor
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -41,6 +42,73 @@ func RebootHookJobs(jobs []models.Job) ([]models.Job, error) {
 		}
 	}
 	return result, nil
+}
+
+// ResolveStartsAfter resolves the starts_after the Director and CLI pass as
+// declared (Q11) for a VM whose supervisor: bpm jobs run under systemd. On
+// legacy platforms every job falls back to Monit and starts_after is unused.
+// It returns, for each systemd job with dependencies left, the systemd jobs
+// it starts after.
+func ResolveStartsAfter(jobs []models.Job) (map[string][]string, error) {
+	declared := make(map[string][]string)
+	for _, job := range jobs {
+		supervisor, err := ResolveJobSupervisor(job.SchemaVersion, job.Supervisor)
+		if err != nil {
+			return nil, err
+		}
+		if supervisor == "bpm" {
+			declared[job.Name] = job.StartsAfter
+		}
+	}
+	return resolveStartsAfter(declared)
+}
+
+// resolveStartsAfter applies Q11's rules to declared, keyed by the jobs
+// systemd supervises on this VM: it drops dependencies that are not keys
+// (jobs absent from the instance, or supervised by Monit or by nothing) and
+// rejects a cycle among the rest with an error naming the jobs in it.
+func resolveStartsAfter(declared map[string][]string) (map[string][]string, error) {
+	resolved := make(map[string][]string)
+	for job, dependencies := range declared {
+		for _, dependency := range dependencies {
+			if _, found := declared[dependency]; found {
+				resolved[job] = append(resolved[job], dependency)
+			}
+		}
+	}
+	names := make([]string, 0, len(declared))
+	for job := range declared {
+		names = append(names, job)
+	}
+	sort.Strings(names)
+	visited := make(map[string]bool)
+	var path []string
+	var visit func(string) error
+	visit = func(job string) error {
+		for i, onPath := range path {
+			if onPath == job {
+				return fmt.Errorf("starts_after cycle: %s", strings.Join(append(path[i:], job), " -> "))
+			}
+		}
+		if visited[job] {
+			return nil
+		}
+		path = append(path, job)
+		for _, dependency := range resolved[job] {
+			if err := visit(dependency); err != nil {
+				return err
+			}
+		}
+		path = path[:len(path)-1]
+		visited[job] = true
+		return nil
+	}
+	for _, job := range names {
+		if err := visit(job); err != nil {
+			return nil, err
+		}
+	}
+	return resolved, nil
 }
 
 func schemaMajorVersion(schemaVersion string) (int, error) {

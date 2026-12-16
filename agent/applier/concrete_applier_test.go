@@ -37,6 +37,14 @@ func (d *FakeLogRotateDelegate) SetupLogrotate(groupName, basePath, size string)
 	return d.SetupLogrotateErr
 }
 
+// systemdCapableSupervisor is a supervisor that can run supervisor: bpm jobs
+// under systemd, as on a supported platform.
+type systemdCapableSupervisor struct {
+	*fakejobsuper.FakeJobSupervisor
+}
+
+func (systemdCapableSupervisor) ConfigureBPMJob(string, int, string, []string) error { return nil }
+
 func buildJob() models.Job {
 	uuidGen := boshuuid.NewGenerator()
 	uuid, err := uuidGen.Generate()
@@ -180,6 +188,27 @@ var _ = Describe("concreteApplier", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			Expect(jobSupervisor.RemovedAllJobs).To(BeTrue())
+		})
+
+		Context("when a starts_after cycle remains among systemd jobs", func() {
+			cycle := []models.Job{
+				{Name: "a", SchemaVersion: "2.0", Supervisor: "bpm", StartsAfter: []string{"b"}},
+				{Name: "b", SchemaVersion: "2.0", Supervisor: "bpm", StartsAfter: []string{"a"}},
+			}
+
+			It("fails before removing or applying any job", func() {
+				agentApplier = applier.NewConcreteApplier(jobApplier, packageApplier, logRotateDelegate,
+					systemdCapableSupervisor{jobSupervisor}, boshdirs.NewProvider("/fake-base-dir"), settingsService.GetSettings())
+
+				err := agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: cycle})
+				Expect(err).To(MatchError(ContainSubstring("starts_after cycle: a -> b -> a")))
+				Expect(jobSupervisor.RemovedAllJobs).To(BeFalse())
+				Expect(jobApplier.ApplyCallCount()).To(Equal(0))
+			})
+
+			It("ignores starts_after on platforms without systemd jobs, where every job uses Monit", func() {
+				Expect(agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: cycle})).To(Succeed())
+			})
 		})
 
 		It("removes all previous jobs from job supervisor before starting to apply jobs", func() {

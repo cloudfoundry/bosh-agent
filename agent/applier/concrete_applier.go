@@ -82,6 +82,14 @@ func (a *concreteApplier) Prepare(desiredApplySpec as.ApplySpec) error {
 }
 
 func (a *concreteApplier) Apply(desiredApplySpec as.ApplySpec) error {
+	if _, ok := a.jobSupervisor.(interface {
+		ConfigureBPMJob(string, int, string, []string) error
+	}); ok {
+		if _, err := boshjobsuper.ResolveStartsAfter(desiredApplySpec.Jobs()); err != nil {
+			return bosherr.WrapError(err, "Resolving starts_after")
+		}
+	}
+
 	err := a.jobSupervisor.RemoveAllJobs()
 	if err != nil {
 		return bosherr.WrapError(err, "Removing all jobs")

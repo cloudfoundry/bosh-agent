@@ -184,6 +184,15 @@ func (s *systemdJobSupervisor) Reload() error {
 	}
 	s.mu.Unlock()
 
+	declared := make(map[string][]string, len(jobs))
+	for jobName, registration := range jobs {
+		declared[jobName] = registration.startsAfter
+	}
+	startsAfter, err := resolveStartsAfter(declared)
+	if err != nil {
+		return err
+	}
+
 	unitContents := make(map[string]string)
 	identities := make(map[string]SystemdUnitIdentity)
 	processNames := make(map[string]map[string]bpmProcess)
@@ -196,7 +205,7 @@ func (s *systemdJobSupervisor) Reload() error {
 	for jobName, registration := range jobs {
 		for _, process := range registration.config.Processes {
 			var afterUnits []string
-			for _, dependency := range registration.startsAfter {
+			for _, dependency := range startsAfter[jobName] {
 				dependencyNames := make([]string, 0, len(processNames[dependency]))
 				for name := range processNames[dependency] {
 					dependencyNames = append(dependencyNames, name)
@@ -213,9 +222,6 @@ func (s *systemdJobSupervisor) Reload() error {
 			unitContents[systemdUnitName(jobName, process.Name)] = content
 			identities[systemdUnitName(jobName, process.Name)] = SystemdUnitIdentity{Job: jobName, Process: process.Name}
 		}
-	}
-	if err := validateStartsAfter(jobs); err != nil {
-		return err
 	}
 	target := "[Unit]\nDescription=BOSH jobs\nAllowIsolate=no\n"
 	unitNames := make([]string, 0, len(unitContents))
@@ -689,33 +695,4 @@ func (s *systemdJobSupervisor) loadedInventoryPath() string {
 
 func (s *systemdJobSupervisor) stopIntentPath() string {
 	return SystemdStopIntentPath(s.dirProvider)
-}
-
-func validateStartsAfter(jobs map[string]bpmJobRegistration) error {
-	states := make(map[string]uint8, len(jobs))
-	var visit func(string) error
-	visit = func(job string) error {
-		if states[job] == 1 {
-			return bosherr.Errorf("starts_after cycle includes job %s", job)
-		}
-		if states[job] == 2 {
-			return nil
-		}
-		states[job] = 1
-		for _, dependency := range jobs[job].startsAfter {
-			if _, found := jobs[dependency]; found {
-				if err := visit(dependency); err != nil {
-					return err
-				}
-			}
-		}
-		states[job] = 2
-		return nil
-	}
-	for job := range jobs {
-		if err := visit(job); err != nil {
-			return err
-		}
-	}
-	return nil
 }

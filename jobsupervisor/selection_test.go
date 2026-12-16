@@ -56,3 +56,77 @@ func TestRebootHookJobsAreTheSchemaVersion2Jobs(t *testing.T) {
 		t.Fatal("invalid schema_version must be rejected")
 	}
 }
+
+func TestResolveStartsAfter(t *testing.T) {
+	bpm := func(name string, startsAfter ...string) models.Job {
+		return models.Job{Name: name, SchemaVersion: "2.0", Supervisor: "bpm", StartsAfter: startsAfter}
+	}
+	for _, test := range []struct {
+		name      string
+		jobs      []models.Job
+		want      map[string][]string
+		wantError string
+	}{
+		{
+			name: "keeps systemd dependencies in declared order",
+			jobs: []models.Job{bpm("director", "postgres", "bosh-dns"), bpm("postgres"), bpm("bosh-dns")},
+			want: map[string][]string{"director": {"postgres", "bosh-dns"}},
+		},
+		{
+			name: "drops jobs absent from the instance",
+			jobs: []models.Job{bpm("director", "bosh-dns", "postgres"), bpm("postgres")},
+			want: map[string][]string{"director": {"postgres"}},
+		},
+		{
+			name: "drops Monit jobs",
+			jobs: []models.Job{bpm("director", "nats", "legacy"), {Name: "nats", SchemaVersion: "2.0", Supervisor: "monit"}, {Name: "legacy"}},
+			want: map[string][]string{},
+		},
+		{
+			name: "drops jobs with no supervisor",
+			jobs: []models.Job{bpm("director", "errand"), {Name: "errand", SchemaVersion: "2.0", Supervisor: "none"}},
+			want: map[string][]string{},
+		},
+		{
+			name: "ignores starts_after declared by jobs systemd does not supervise",
+			jobs: []models.Job{bpm("director"), {Name: "nats", SchemaVersion: "2.0", Supervisor: "monit", StartsAfter: []string{"director"}}},
+			want: map[string][]string{},
+		},
+		{
+			name:      "rejects a cycle, naming its jobs",
+			jobs:      []models.Job{bpm("a", "b"), bpm("b", "c"), bpm("c", "a"), bpm("d", "a")},
+			wantError: "starts_after cycle: a -> b -> c -> a",
+		},
+		{
+			name:      "rejects a job that starts after itself",
+			jobs:      []models.Job{bpm("a", "a")},
+			wantError: "starts_after cycle: a -> a",
+		},
+		{
+			name: "a cycle only through a dropped job is not an error",
+			jobs: []models.Job{bpm("a", "nats"), {Name: "nats", SchemaVersion: "2.0", Supervisor: "monit", StartsAfter: []string{"a"}}, bpm("b", "errand"), {Name: "errand", SchemaVersion: "2.0", Supervisor: "none", StartsAfter: []string{"b"}}},
+			want: map[string][]string{},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := ResolveStartsAfter(test.jobs)
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("error = %v, want %q", err, test.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(test.want) {
+				t.Fatalf("got %v, want %v", got, test.want)
+			}
+			for job, dependencies := range test.want {
+				if strings.Join(got[job], ",") != strings.Join(dependencies, ",") {
+					t.Fatalf("got %v, want %v", got, test.want)
+				}
+			}
+		})
+	}
+}
