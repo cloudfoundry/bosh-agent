@@ -1,0 +1,95 @@
+//go:build !windows
+
+package jobsupervisor
+
+import (
+	"encoding/base64"
+	"fmt"
+	"strings"
+	"time"
+)
+
+type bpmProcess struct {
+	Name           string        `yaml:"name"`
+	ReadyTimeout   time.Duration `yaml:"ready_timeout"`
+	RestartsOnExit []string      `yaml:"restarts_on_exit"`
+}
+
+type bpmConfig struct {
+	Processes []bpmProcess `yaml:"processes"`
+}
+
+func systemdUnitName(jobName, processName string) string {
+	encode := base64.RawURLEncoding.EncodeToString
+	return "bosh-job-" + encode([]byte(jobName)) + "-" + encode([]byte(processName)) + ".service"
+}
+
+func escapeSystemdArgument(value string) (string, error) {
+	if strings.ContainsAny(value, "\x00\n\r") {
+		return "", fmt.Errorf("systemd command argument contains a forbidden control character")
+	}
+	value = strings.ReplaceAll(value, "%", "%%")
+	value = strings.ReplaceAll(value, "\\", "\\\\")
+	value = strings.ReplaceAll(value, `"`, `\"`)
+	return `"` + value + `"`, nil
+}
+
+func generateSystemdUnit(jobName string, process bpmProcess, bpmPath string, afterUnits []string, processesByName map[string]bpmProcess) (string, error) {
+	if process.Name == "" {
+		return "", fmt.Errorf("process name cannot be empty")
+	}
+	if bpmPath == "" {
+		bpmPath = "/var/vcap/packages/bpm/bin/bpm"
+	}
+	jobArg, err := escapeSystemdArgument(jobName)
+	if err != nil {
+		return "", err
+	}
+	processArg, err := escapeSystemdArgument(process.Name)
+	if err != nil {
+		return "", err
+	}
+	bpmArg, err := escapeSystemdArgument(bpmPath)
+	if err != nil {
+		return "", err
+	}
+	timeout := process.ReadyTimeout
+	if timeout == 0 {
+		timeout = 5 * time.Minute
+	}
+	if timeout < 0 {
+		return "", fmt.Errorf("process %q has a negative ready_timeout", process.Name)
+	}
+	unitName := systemdUnitName(jobName, process.Name)
+	var after, partOf strings.Builder
+	for _, dependency := range afterUnits {
+		after.WriteString("After=")
+		after.WriteString(dependency)
+		after.WriteByte('\n')
+	}
+	for _, checker := range processesByName {
+		for _, target := range checker.RestartsOnExit {
+			if target == process.Name {
+				partOf.WriteString("PartOf=")
+				partOf.WriteString(systemdUnitName(jobName, checker.Name))
+				partOf.WriteByte('\n')
+			}
+		}
+	}
+	return fmt.Sprintf(`[Unit]
+Description=BOSH job %s process %s (%s)
+PartOf=bosh-jobs.target
+%s%s
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=%s
+KillMode=mixed
+ExecStart=%s run --systemd %s -p %s
+ExecStopPost=%s stop %s -p %s
+TimeoutStopSec=20s
+Restart=always
+RestartSec=10s
+StartLimitIntervalSec=0
+`, jobName, process.Name, unitName, after.String(), partOf.String(), timeout.String(), bpmArg, jobArg, processArg, bpmArg, jobArg, processArg), nil
+}
