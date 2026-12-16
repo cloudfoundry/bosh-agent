@@ -53,7 +53,7 @@ func generateSystemdUnit(jobName string, process bpmProcess, bpmPath string, aft
 		return "", fmt.Errorf("process name cannot be empty")
 	}
 	if bpmPath == "" {
-		bpmPath = "/var/vcap/packages/bpm/bin/bpm"
+		bpmPath = "/usr/bin/bpm"
 	}
 	jobArg, err := escapeSystemdArgument(jobName)
 	if err != nil {

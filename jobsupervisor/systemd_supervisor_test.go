@@ -198,6 +198,33 @@ func TestSystemdSupervisorStartsTargetWithoutBlocking(t *testing.T) {
 	t.Fatalf("target start was not non-blocking; commands: %#v", runner.RunCommands)
 }
 
+func TestSystemdSupervisorClearsStopIntentBeforeStarting(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	runner.AddCmdResult("systemctl daemon-reload", fakesys.FakeCmdResult{Sticky: true})
+	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-stopped", "stopped"); err != nil {
+		t.Fatal(err)
+	}
+	config := "/jobs/api/config/bpm.yml"
+	if err := fs.WriteFileString(config, "processes:\n- name: web\n"); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	if err := supervisor.AddJob("api", 0, config); err != nil {
+		t.Fatal(err)
+	}
+	clearedBeforeStart := false
+	runner.SetCmdCallback("systemctl start --no-block bosh-jobs.target", func() {
+		clearedBeforeStart = !fs.FileExists("/var/vcap/data/bosh-agent/systemd-stopped")
+	})
+	if err := supervisor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if !clearedBeforeStart {
+		t.Fatal("Director stop intent remained set when the start request was issued")
+	}
+}
+
 func TestSystemdSupervisorStopsUnitsBeforeRemovingThem(t *testing.T) {
 	fs := fakesys.NewFakeFileSystem()
 	runner := fakesys.NewFakeCmdRunner()

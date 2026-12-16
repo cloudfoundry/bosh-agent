@@ -251,15 +251,15 @@ func (s *systemdJobSupervisor) Start() error {
 	if _, _, _, err := s.runner.RunCommand("systemctl", resetArgs...); err != nil {
 		s.logger.Debug("systemdJobSupervisor", "Reset-failed before start: %s", err)
 	}
+	if err := s.fs.RemoveAll(s.stopIntentPath()); err != nil {
+		return bosherr.WrapError(err, "Clearing systemd stop intent")
+	}
 	if _, _, _, err := s.runner.RunCommand("systemctl", "start", "--no-block", systemdJobsTarget); err != nil {
 		return bosherr.WrapError(err, "Starting systemd jobs target")
 	}
 	s.mu.Lock()
 	s.restarts = make(map[string]string)
 	s.mu.Unlock()
-	if err := s.fs.RemoveAll(s.stopIntentPath()); err != nil {
-		return bosherr.WrapError(err, "Clearing systemd stop intent")
-	}
 	return nil
 }
 
