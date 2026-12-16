@@ -379,9 +379,6 @@ func (s *systemdJobSupervisor) Status() string {
 		if state.restarted {
 			return "failing"
 		}
-		if state.active == "activating" && !strings.HasPrefix(state.sub, "auto-restart") {
-			return "starting"
-		}
 		if state.isStarting() {
 			return "starting"
 		}
@@ -419,8 +416,6 @@ func (s *systemdJobSupervisor) Processes() ([]Process, error) {
 			processState = "failing"
 		} else if state.active == "active" {
 			processState = "running"
-		} else if state.active == "activating" && !strings.HasPrefix(state.sub, "auto-restart") {
-			processState = "starting"
 		} else if state.isStarting() {
 			processState = "starting"
 		} else if state.active == "inactive" && s.fs.FileExists(s.stopIntentPath()) {
@@ -490,8 +485,12 @@ type systemdUnitState struct {
 	restarted                           bool
 }
 
+// isStarting is true for a unit's first start attempt (still activating, or
+// queued behind After=). An activating unit that systemd has restarted
+// (NRestarts > 0) is retrying after a crash or start timeout: that is failing.
 func (state systemdUnitState) isStarting() bool {
-	return state.active == "activating" && !strings.HasPrefix(state.sub, "auto-restart") ||
+	firstAttempt := state.restarts == "" || state.restarts == "0"
+	return state.active == "activating" && !strings.HasPrefix(state.sub, "auto-restart") && firstAttempt ||
 		state.active == "inactive" && state.job != "" && state.jobType == "start"
 }
 

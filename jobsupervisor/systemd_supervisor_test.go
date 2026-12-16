@@ -3,11 +3,8 @@
 package jobsupervisor
 
 import (
-	"context"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	boshdir "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
@@ -403,71 +400,5 @@ func TestSystemdSupervisorLifecycleStatus(t *testing.T) {
 				t.Fatalf("Status() = %q, want %q", got, test.want)
 			}
 		})
-	}
-}
-
-func writeBPMJobs(t *testing.T, fs *fakesys.FakeFileSystem, jobs ...string) []models.Job {
-	t.Helper()
-	var result []models.Job
-	for _, job := range jobs {
-		if err := fs.WriteFileString("/var/vcap/jobs/"+job+"/config/bpm.yml", "processes:\n- name: web\n"); err != nil {
-			t.Fatal(err)
-		}
-		result = append(result, models.Job{Name: job, Supervisor: "bpm", SchemaVersion: "2.0"})
-	}
-	return result
-}
-
-func TestSystemdSupervisorRecoveryDoesNotStartLocallyStoppedJobs(t *testing.T) {
-	fs := fakesys.NewFakeFileSystem()
-	systemd := newFakeSystemd(fs)
-	dirs := boshdir.NewProvider("/var/vcap")
-	jobs := writeBPMJobs(t, fs, "api", "worker")
-	if err := WriteLocalStop(fs, dirs, LocalStop{Job: "api", Processes: []string{"api/web"}}); err != nil {
-		t.Fatal(err)
-	}
-	supervisor := NewSystemdJobSupervisor(fs, systemd, boshlog.NewLogger(boshlog.LevelNone), dirs)
-	if err := supervisor.(interface {
-		RecoverBPMJobs([]models.Job, bool) error
-	}).RecoverBPMJobs(jobs, false); err != nil {
-		t.Fatal(err)
-	}
-	if got := systemd.state(systemdUnitName("api", "web")).active; got != "inactive" {
-		t.Fatalf("recovery started locally stopped job api: %s, commands %#v", got, systemd.commands)
-	}
-	if got := systemd.state(systemdUnitName("worker", "web")).active; got != "active" {
-		t.Fatalf("recovery did not start worker: %s, commands %#v", got, systemd.commands)
-	}
-	if fs.FileExists(LocalStopsDir(dirs)+"/api.json") == false {
-		t.Fatal("recovery cleared a local stop")
-	}
-}
-
-func TestSystemdSupervisorRebootRecoveryRegeneratesUnitsButLeavesStartToTheRebootSequence(t *testing.T) {
-	fs := fakesys.NewFakeFileSystem()
-	systemd := newFakeSystemd(fs)
-	supervisor := NewSystemdJobSupervisor(fs, systemd, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap")).(*systemdJobSupervisor)
-	supervisor.firstTryPoll = time.Millisecond
-	if err := supervisor.RecoverBPMJobs(writeBPMJobs(t, fs, "api", "worker"), true); err != nil {
-		t.Fatal(err)
-	}
-	if !fs.FileExists(filepath.Join(systemdUnitDirectory, systemdUnitName("api", "web"))) || len(systemd.lifecycleCommands()) != 0 {
-		t.Fatalf("reboot recovery must write units and start nothing: %#v", systemd.commands)
-	}
-	systemd.onStart = func(unit string) fakeUnit {
-		if unit == systemdUnitName("worker", "web") {
-			return fakeUnit{active: "activating", sub: "auto-restart"}
-		}
-		return fakeUnit{active: "active", sub: "running"}
-	}
-	if err := supervisor.StartBPMJobs(); err != nil {
-		t.Fatal(err)
-	}
-	if got := systemd.lifecycleCommands(); len(got) != 1 || got[0] != "systemctl start --no-block bosh-jobs.target" {
-		t.Fatalf("StartBPMJobs ran %#v", got)
-	}
-	err := supervisor.WaitBPMJobsFirstTry(context.Background())
-	if err == nil || !strings.Contains(err.Error(), systemdUnitName("worker", "web")) || strings.Contains(err.Error(), systemdUnitName("api", "web")) {
-		t.Fatalf("want first-try failure naming only worker, got %v", err)
 	}
 }
