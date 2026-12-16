@@ -126,22 +126,42 @@ func (w *wrapperJobSupervisor) Unmonitor() error {
 	return err
 }
 
-// Status reports an instance with locally stopped jobs (bosh-job-ctl) as
-// stopped while every other process is running; a starting or failing sibling
-// still wins, and a Director stop takes precedence over local stops.
+// Status is the instance's aggregate status over desired state (the committed
+// jobs, Director stop intent, local stops) and observed state. The API strings
+// are unchanged; anything unknown, failing or partially stopped never reads
+// running. First match wins:
+//
+//	desired / observed                                   status
+//	reboot sequence (Q6) in flight                       starting
+//	reboot sequence failed, no Director stop             failing
+//	no jobs configured since agent start                 unknown  (composite)
+//	supervisor query failed                              unknown  (Monit) / failing (systemd, composite)
+//	any process failing, unknown or crash-restarted      failing
+//	any process starting (first attempt)                 starting
+//	Director stop, every process stopped                 stopped
+//	Director stop, jobs removed by apply (no processes)  stopped
+//	Director stop, only some processes stopped           failing
+//	local stops, every other process running             stopped
+//	no Director stop, a process stopped                  failing  (systemd: inactive without intent)
+//	every process running                                running
+//	jobs configured, none supervised                     running
+//
+// The supervisor delegates apply the per-process rules (systemd:
+// systemdJobSupervisor.Status; mixed: compositeJobSupervisor.Status).
 func (w *wrapperJobSupervisor) Status() string {
 	if w.rebootHooksInFlight() {
 		return "starting"
 	}
-	if rebootHooksFailed(w.fs, w.dirProvider) && !DirectorStopped(w.fs, w.dirProvider) {
+	directorStopped := DirectorStopped(w.fs, w.dirProvider)
+	if rebootHooksFailed(w.fs, w.dirProvider) && !directorStopped {
 		return "failing"
 	}
 	if recovery, ok := w.delegate.(interface{ RecoveryFailed() bool }); ok && recovery.RecoveryFailed() {
 		return "failing"
 	}
 	stopped := w.locallyStoppedProcesses()
-	if len(stopped) == 0 || DirectorStopped(w.fs, w.dirProvider) {
-		return w.delegate.Status()
+	if len(stopped) == 0 || directorStopped {
+		return w.delegateStatus(directorStopped)
 	}
 	processes, err := w.delegate.Processes()
 	if err != nil {
@@ -166,6 +186,24 @@ func (w *wrapperJobSupervisor) Status() string {
 		return "starting"
 	}
 	return "stopped"
+}
+
+// delegateStatus is the delegate's status, except that a Director-stopped
+// instance whose jobs the apply step removed (no processes until the next
+// start configures them) is stopped rather than running.
+func (w *wrapperJobSupervisor) delegateStatus(directorStopped bool) string {
+	status := w.delegate.Status()
+	if status != "running" || !directorStopped {
+		return status
+	}
+	processes, err := w.delegate.Processes()
+	if err != nil {
+		return "unknown"
+	}
+	if len(processes) == 0 {
+		return "stopped"
+	}
+	return status
 }
 func (w *wrapperJobSupervisor) Processes() ([]Process, error) {
 	processes, err := w.delegate.Processes()

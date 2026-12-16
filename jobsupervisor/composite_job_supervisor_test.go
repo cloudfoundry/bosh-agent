@@ -120,3 +120,43 @@ func TestCompositeSupervisorStartsOnlyMonitJobsAfterReboot(t *testing.T) {
 		})
 	}
 }
+
+// An apply removes every job from memory before the next start configures
+// them again. On a Director-stopped instance the empty set in between must
+// read stopped, as Monit reports from its marker, never running.
+func TestDirectorStoppedInstanceWithRemovedJobsIsNotHealthy(t *testing.T) {
+	for _, marker := range []string{"/var/vcap/monit/stopped", "/var/vcap/data/bosh-agent/systemd-stopped"} {
+		t.Run(marker, func(t *testing.T) {
+			fs := fakesys.NewFakeFileSystem()
+			monit := fakes.NewFakeJobSupervisor()
+			systemd := fakes.NewFakeJobSupervisor()
+			monit.StatusStatus, systemd.StatusStatus = "stopped", "stopped"
+			composite := jobsupervisor.NewCompositeJobSupervisor(monit, systemd, boshlog.NewLogger(boshlog.LevelNone))
+			wrapper := jobsupervisor.NewWrapperJobSupervisor(composite, fs, boshdir.NewProvider("/var/vcap"), boshlog.NewLogger(boshlog.LevelNone))
+			recoverer := wrapper.(interface {
+				RecoverBPMJobs([]models.Job, bool) error
+			})
+			if err := recoverer.RecoverBPMJobs([]models.Job{{Name: "legacy"}, {Name: "api", SchemaVersion: "2.0", Supervisor: "bpm"}}, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := fs.WriteFileString(marker, "stopped"); err != nil {
+				t.Fatal(err)
+			}
+			if got := wrapper.Status(); got != "stopped" {
+				t.Fatalf("stopped instance = %q", got)
+			}
+			if err := wrapper.RemoveAllJobs(); err != nil {
+				t.Fatal(err)
+			}
+			if got := wrapper.Status(); got != "stopped" {
+				t.Fatalf("Director-stopped instance with jobs removed by apply = %q, want stopped", got)
+			}
+			if err := fs.RemoveAll(marker); err != nil {
+				t.Fatal(err)
+			}
+			if got := wrapper.Status(); got != "running" {
+				t.Fatalf("configured instance with no jobs and no stop = %q, want running", got)
+			}
+		})
+	}
+}
