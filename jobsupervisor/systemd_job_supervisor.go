@@ -374,28 +374,34 @@ func (s *systemdJobSupervisor) Status() string {
 	if err != nil {
 		return "failing"
 	}
-	allInactive := true
+	// Aggregate over every unit, as the composite supervisor does: failing
+	// beats starting beats stopped beats running, so no unit hides another.
+	// A unit that is neither starting, active nor inactive (a crash retry,
+	// deactivating) is failing too.
+	starting, anyInactive, allInactive := false, false, true
 	for _, state := range states {
-		if state.restarted {
+		switch {
+		case state.restarted:
 			return "failing"
-		}
-		if state.isStarting() {
-			return "starting"
-		}
-		if state.active != "inactive" && state.active != "failed" {
+		case state.isStarting():
+			starting = true
 			allInactive = false
-		}
-		if state.active == "failed" || state.active == "unknown" {
+		case state.active == "inactive":
+			anyInactive = true
+		case state.active == "active":
+			allInactive = false
+		default:
 			return "failing"
 		}
+	}
+	if starting {
+		return "starting"
 	}
 	if allInactive && s.fs.FileExists(s.stopIntentPath()) {
 		return "stopped"
 	}
-	for _, state := range states {
-		if state.active != "active" {
-			return "failing"
-		}
+	if anyInactive {
+		return "failing"
 	}
 	return "running"
 }

@@ -402,3 +402,57 @@ func TestSystemdSupervisorLifecycleStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestSystemdSupervisorStatusAggregatesEveryUnit(t *testing.T) {
+	type unitState struct{ active, sub string }
+	starting := unitState{"activating", "start"}
+	failed := unitState{"failed", "failed"}
+	retrying := unitState{"activating", "auto-restart"}
+	running := unitState{"active", "running"}
+	stopped := unitState{"inactive", "dead"}
+	for _, test := range []struct {
+		name       string
+		a, b       unitState
+		stopIntent bool
+		want       string
+	}{
+		{name: "starting then failed", a: starting, b: failed, want: "failing"},
+		{name: "failed then starting", a: failed, b: starting, want: "failing"},
+		{name: "starting then retrying", a: starting, b: retrying, want: "failing"},
+		{name: "retrying then starting", a: retrying, b: starting, want: "failing"},
+		{name: "starting then running", a: starting, b: running, want: "starting"},
+		{name: "running then starting", a: running, b: starting, want: "starting"},
+		{name: "starting then stopped", a: starting, b: stopped, stopIntent: true, want: "starting"},
+		{name: "stopped then starting", a: stopped, b: starting, stopIntent: true, want: "starting"},
+		{name: "stopped then failed", a: stopped, b: failed, stopIntent: true, want: "failing"},
+		{name: "failed then stopped", a: failed, b: stopped, stopIntent: true, want: "failing"},
+		{name: "both stopped", a: stopped, b: stopped, stopIntent: true, want: "stopped"},
+		{name: "both running", a: running, b: running, want: "running"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fs := fakesys.NewFakeFileSystem()
+			runner := fakesys.NewFakeCmdRunner()
+			config := "/jobs/api/config/bpm.yml"
+			if err := fs.WriteFileString(config, "processes:\n- name: a\n- name: b\n"); err != nil {
+				t.Fatal(err)
+			}
+			if test.stopIntent {
+				if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-stopped", "stopped"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+			if err := supervisor.AddJob("api", 0, config); err != nil {
+				t.Fatal(err)
+			}
+			unitA, unitB := systemdUnitName("api", "a"), systemdUnitName("api", "b")
+			show := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts " + unitA + " " + unitB
+			stdout := "Id=" + unitA + "\nActiveState=" + test.a.active + "\nSubState=" + test.a.sub + "\nJob=\nNRestarts=0\n\n" +
+				"Id=" + unitB + "\nActiveState=" + test.b.active + "\nSubState=" + test.b.sub + "\nJob=\nNRestarts=0\n"
+			runner.AddCmdResult(show, fakesys.FakeCmdResult{Stdout: stdout})
+			if got := supervisor.Status(); got != test.want {
+				t.Fatalf("Status() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
