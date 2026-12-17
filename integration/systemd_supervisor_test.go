@@ -72,6 +72,10 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 		}, time.Minute, time.Second).Should(BeTrue())
 		state, err := testEnvironment.AgentClient.GetState()
 		Expect(err).NotTo(HaveOccurred())
+		if state.JobState != "starting" {
+			output, _ := testEnvironment.RunCommand("sudo systemctl status bosh-jobs.target bosh-job-db.db.service bosh-job-web.server.service bosh-job-web.worker.service bosh-job-web.stubborn.service --no-pager --full || true; sudo journalctl -u bosh-job-db.db.service -u bosh-job-web.server.service -u bosh-job-web.worker.service -u bosh-job-web.stubborn.service -n 30 --no-pager || true")
+			GinkgoWriter.Printf("systemd units after start returned job state %q:\n%s", state.JobState, output)
+		}
 		Expect(state.JobState).To(Equal("starting"))
 		Expect(remoteFileContains("/var/vcap/sys/log/systemd-supervisor/events.log", "start web/server db_ready_at_start=yes")).To(BeTrue())
 		output, err := remoteCommand("systemctl show bosh-job-web.server.service -p ActiveState --value")
