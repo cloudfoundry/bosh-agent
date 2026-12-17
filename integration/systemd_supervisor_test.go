@@ -42,7 +42,7 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 
 	JustBeforeEach(func() {
 		Expect(testEnvironment.WaitForAgent()).To(Succeed())
-		_, err := testEnvironment.RunCommand("sudo mkdir -p /var/vcap/data")
+		_, err := testEnvironment.RunCommand("sudo mkdir -p /var/vcap/data /var/vcap/packages/bpm/bin && sudo install -m 0755 /var/vcap/bosh/bpm-bin/runc /var/vcap/packages/bpm/bin/runc && sudo install -m 0755 /var/vcap/bosh/bpm-bin/tini /var/vcap/packages/bpm/bin/tini")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(testEnvironment.CreateBlobFromAsset("systemd-supervisor/rendered.tgz", "systemd-templates")).To(Succeed())
 	})
