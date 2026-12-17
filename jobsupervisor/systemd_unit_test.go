@@ -21,13 +21,19 @@ func TestGenerateSystemdUnit(t *testing.T) {
 		`ExecStartPre=-"/var/vcap/jobs/bpm/bin/bpm" stop "api-job" -p "worker"`,
 		`ExecStart="/var/vcap/jobs/bpm/bin/bpm" run --systemd "api-job" -p "worker"`,
 		`ExecStopPost="/var/vcap/jobs/bpm/bin/bpm" stop "api-job" -p "worker"`,
-		"TimeoutStopSec=20s", "Restart=always", "RestartSec=10s", "StartLimitIntervalSec=0",
+		"TimeoutStopSec=20s", "Restart=always", "RestartSec=10s",
 		"After=" + systemdUnitName("db", "db"),
 		"PartOf=" + systemdUnitName("api-job", "api"),
 	} {
 		if !strings.Contains(unit, expected) {
 			t.Errorf("generated unit does not contain %q:\n%s", expected, unit)
 		}
+	}
+	// systemd only accepts StartLimitIntervalSec= in [Unit]; in [Service] it is
+	// ignored with an "Unknown key" warning and the default rate limit applies.
+	unitSection, _, _ := strings.Cut(unit, "[Service]")
+	if !strings.Contains(unitSection, "\nStartLimitIntervalSec=0\n") {
+		t.Errorf("StartLimitIntervalSec=0 must be in the [Unit] section:\n%s", unit)
 	}
 
 	checkerUnit, err := generateSystemdUnit("api-job", processes["api"], "/var/vcap/jobs/bpm/bin/bpm", nil, processes)

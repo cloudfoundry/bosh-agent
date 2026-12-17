@@ -100,6 +100,7 @@ func generateSystemdUnit(jobName string, process bpmProcess, bpmPath string, aft
 	return fmt.Sprintf(`[Unit]
 Description=BOSH job %s process %s (%s)
 PartOf=bosh-jobs.target
+StartLimitIntervalSec=0
 %s%s
 [Service]
 Type=notify
@@ -112,6 +113,5 @@ ExecStopPost=%s stop %s -p %s
 TimeoutStopSec=20s
 Restart=always
 RestartSec=10s
-StartLimitIntervalSec=0
 `, jobName, process.Name, unitName, after.String(), partOf.String(), timeout, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg), nil
 }
