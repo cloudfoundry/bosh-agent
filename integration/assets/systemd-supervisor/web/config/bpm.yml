@@ -1,0 +1,15 @@
+processes:
+- name: server
+  executable: /var/vcap/jobs/web/bin/proc
+  args: [web, server]
+  ephemeral_disk: true
+  env: {READY_AFTER: "8"}
+  ready_check: {executable: /var/vcap/jobs/web/bin/ready, args: [web, server]}
+  ready_timeout: 60s
+- name: worker
+  executable: /var/vcap/jobs/web/bin/proc
+  args: [web, worker]
+- name: stubborn
+  executable: /var/vcap/jobs/web/bin/proc
+  args: [web, stubborn]
+  env: {IGNORE_TERM: "1"}

@@ -1,0 +1,7 @@
+processes:
+- name: db
+  executable: /var/vcap/jobs/db/bin/proc
+  args: [db, db]
+  ephemeral_disk: true
+  env: {READY_AFTER: "5"}
+  ready_check: {executable: /var/vcap/jobs/db/bin/ready, args: [db, db]}

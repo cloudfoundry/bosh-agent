@@ -1,0 +1,203 @@
+package integration_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/cloudfoundry/bosh-agent/v2/agent/action"
+	"github.com/cloudfoundry/bosh-agent/v2/agentclient/applyspec"
+	"github.com/cloudfoundry/bosh-agent/v2/integration"
+	"github.com/cloudfoundry/bosh-agent/v2/settings"
+)
+
+const systemdIntegrationFlag = "BOSH_SYSTEMD_INTEGRATION"
+
+// Reboot coverage stays out of this suite: its harness expects the agent SSH endpoint to remain
+// available while each spec runs and does not provision or reconnect a rebooted VM.
+var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() {
+	BeforeEach(func() {
+		if os.Getenv(systemdIntegrationFlag) != "1" {
+			Skip("set BOSH_SYSTEMD_INTEGRATION=1 on a VM with systemd 259 and BPM --systemd")
+		}
+		Expect(testEnvironment.GetServiceManager()).To(Equal(integration.SERVICE_MANAGER_SYSTEMD))
+		output, err := testEnvironment.RunCommand("bpm run --help 2>&1")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(output).To(ContainSubstring("--systemd"))
+
+		Expect(testEnvironment.AttachDevice("/dev/sdh", 128, 2)).To(Succeed())
+		Expect(testEnvironment.CreateSettingsFile(settings.Settings{
+			Blobstore: settings.Blobstore{Type: "local", Options: map[string]interface{}{"blobstore_path": "ignored"}},
+			Disks:     settings.Disks{Ephemeral: "/dev/sdh"},
+		})).To(Succeed())
+	})
+
+	JustBeforeEach(func() {
+		Expect(testEnvironment.WaitForAgent()).To(Succeed())
+		_, err := testEnvironment.RunCommand("sudo mkdir -p /var/vcap/data")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(testEnvironment.CreateBlobFromAsset("systemd-supervisor/rendered.tgz", "systemd-templates")).To(Succeed())
+	})
+
+	It("starts v2 jobs in dependency order and waits for ready checks", func() {
+		applySystemdJobs("db", "web")
+
+		startResult := make(chan error, 1)
+		go func() { startResult <- testEnvironment.AgentClient.Start() }()
+
+		Eventually(func() bool {
+			_, err := testEnvironment.RunCommand("sudo test -f /var/vcap/data/web/server.started")
+			return err == nil
+		}, time.Minute, time.Second).Should(BeTrue())
+		state, err := testEnvironment.AgentClient.GetState()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(state.JobState).To(Equal("starting"))
+		Expect(remoteFileContains("/var/vcap/sys/log/systemd-supervisor/events.log", "start web/server db_ready_at_start=yes")).To(BeTrue())
+		output, err := remoteCommand("systemctl show bosh-job-web.server.service -p ActiveState --value")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(output).To(Equal("activating\n"))
+
+		Eventually(func() string {
+			output, err := remoteCommand("test -f /var/vcap/data/web/server.ready && echo ready")
+			if err != nil {
+				return ""
+			}
+			return output
+		}, time.Minute, time.Second).Should(ContainSubstring("ready"))
+		Expect(<-startResult).To(Succeed())
+		state, err = testEnvironment.AgentClient.GetState()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(state.JobState).To(Equal("running"))
+	})
+
+	It("drains before stopping and stops dependent jobs before their dependencies", func() {
+		applySystemdJobs("db", "web")
+		Expect(testEnvironment.AgentClient.Start()).To(Succeed())
+
+		_, err := testEnvironment.AgentClient.Drain("shutdown")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(testEnvironment.AgentClient.Stop()).To(Succeed())
+
+		events, err := testEnvironment.RunCommand("sudo cat /var/vcap/sys/log/systemd-supervisor/events.log")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(events).To(ContainSubstring("drain web"))
+		Expect(strings.Index(events, "stop web/")).To(BeNumerically("<", strings.Index(events, "stop db/")))
+	})
+
+	It("recovers a killed BPM workload with one process", func() {
+		applySystemdJobs("db")
+		Expect(testEnvironment.AgentClient.Start()).To(Succeed())
+		_, err := testEnvironment.RunCommand("sudo systemctl kill --kill-who=main --signal=KILL bosh-job-db.db.service")
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func() string {
+			output, err := testEnvironment.RunCommand("sudo systemctl show bosh-job-db.db.service -p ActiveState --value")
+			if err != nil {
+				return ""
+			}
+			return output
+		}, 45*time.Second, time.Second).Should(Equal("active\n"))
+		output, err := testEnvironment.RunCommand("sudo pgrep -fc '[/]var/vcap/jobs/db/bin/proc'")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(output)).To(Equal("1"))
+	})
+
+	It("supports bosh-job-ctl stop, start, and force with combined Monit and BPM state", func() {
+		applySystemdJobs("db", "legacy")
+		Expect(testEnvironment.AgentClient.Start()).To(Succeed())
+
+		_, err := testEnvironment.RunCommand("sudo /var/vcap/bosh/bin/bosh-job-ctl stop db")
+		Expect(err).NotTo(HaveOccurred())
+		output, err := remoteCommand("systemctl show bosh-job-db.db.service -p ActiveState --value")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(output).To(Equal("inactive\n"))
+		_, err = testEnvironment.RunCommand("sudo /var/vcap/bosh/bin/bosh-job-ctl start db")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() string {
+			output, err := remoteCommand("systemctl show bosh-job-db.db.service -p ActiveState --value")
+			if err != nil {
+				return ""
+			}
+			return output
+		}, time.Minute, time.Second).Should(Equal("active\n"))
+
+		state, err := testEnvironment.AgentClient.GetState()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(state.JobState).To(Equal("running"))
+		var stateResponse systemdStateResponse
+		err = testEnvironment.AgentClient.AgentRequest.Send("get_state", []interface{}{}, &stateResponse)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fmt.Sprint(stateResponse.Value.Processes)).To(ContainSubstring("db/db"))
+		Expect(fmt.Sprint(stateResponse.Value.Processes)).To(ContainSubstring("legacy"))
+
+		Expect(testEnvironment.AgentClient.Stop()).To(Succeed())
+		output, err = testEnvironment.RunCommand("sudo /var/vcap/bosh/bin/bosh-job-ctl start db")
+		Expect(err).To(HaveOccurred())
+		Expect(output).To(ContainSubstring("--force"))
+		_, err = testEnvironment.RunCommand("sudo /var/vcap/bosh/bin/bosh-job-ctl start --force db")
+		Expect(err).NotTo(HaveOccurred())
+		state, err = testEnvironment.AgentClient.GetState()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(state.JobState).To(Equal("failing"))
+	})
+})
+
+func applySystemdJobs(jobNames ...string) {
+	templates := make([]applyspec.Blob, 0, len(jobNames))
+	for _, name := range jobNames {
+		template := applyspec.Blob{Name: name, Version: "integration", BlobstoreID: "systemd-templates"}
+		if name != "legacy" {
+			template.Supervisor = "bpm"
+			template.SchemaVersion = "2.0"
+		}
+		if name == "web" {
+			template.StartsAfter = []string{"db"}
+		}
+		templates = append(templates, template)
+	}
+
+	err := testEnvironment.AgentClient.Apply(applyspec.ApplySpec{
+		ConfigurationHash: "systemd-supervisor-integration",
+		NodeID:            "systemd-integration-agent",
+		AvailabilityZone:  "integration",
+		Deployment:        "systemd-integration",
+		Name:              "systemd-integration/0",
+		Job:               applyspec.Job{Name: "systemd-integration", Templates: templates},
+		RenderedTemplatesArchive: applyspec.RenderedTemplatesArchiveSpec{
+			BlobstoreID: "systemd-templates",
+			SHA1:        "db8027eb259e76c8c5a0b250c40645d34e35f5a6",
+		},
+	})
+	Expect(err).NotTo(HaveOccurred())
+}
+
+func remoteCommand(command string) (string, error) {
+	return testEnvironment.RunCommand("sudo " + command)
+}
+
+func remoteFileContains(path, content string) bool {
+	output, err := testEnvironment.RunCommand("sudo cat " + filepath.Clean(path))
+	return err == nil && strings.Contains(output, content)
+}
+
+type systemdStateResponse struct {
+	Value     action.GetStateV1ApplySpec
+	Exception *struct{ Message string }
+}
+
+func (r *systemdStateResponse) Unmarshal(message []byte) error {
+	return json.Unmarshal(message, r)
+}
+
+func (r *systemdStateResponse) ServerError() error {
+	if r.Exception != nil {
+		return fmt.Errorf("agent returned error: %s", r.Exception.Message)
+	}
+	return nil
+}
