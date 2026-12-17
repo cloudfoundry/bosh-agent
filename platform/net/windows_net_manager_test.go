@@ -170,6 +170,39 @@ var _ = Describe("WindowsNetManager", func() {
 			})
 		})
 
+		It("sets up the firewall after DNS on first boot and again on restart", func() {
+			urls := []string{"nats://nats.example.test:4222", "nats://192.0.2.1:4222"}
+			calls := 0
+			netManager = WithWindowsFirewall(netManager, func(mbus []string) error {
+				calls++
+				Expect(mbus).To(Equal(urls))
+				Expect(LockFileExistsForDNS(fs, dirProvider)).To(BeTrue())
+				return nil
+			})
+
+			for boot := 1; boot <= 2; boot++ {
+				go clock.WaitForWatcherAndIncrement(5 * time.Second)
+				Expect(netManager.SetupNetworking(boshsettings.Networks{"net1": network}, urls, nil)).To(Succeed())
+				Expect(calls).To(Equal(boot))
+			}
+		})
+
+		It("returns firewall errors and retries firewall setup on the next start", func() {
+			urls := []string{"nats://nats.example.test:4222"}
+			firewallErr := errors.New("lookup failed")
+			netManager = WithWindowsFirewall(netManager, func([]string) error {
+				return firewallErr
+			})
+			start := func() error {
+				go clock.WaitForWatcherAndIncrement(5 * time.Second)
+				return netManager.SetupNetworking(boshsettings.Networks{"net1": network}, urls, nil)
+			}
+
+			Expect(start()).To(MatchError("Setting up Nats Firewall: lookup failed"))
+			Expect(LockFileExistsForDNS(fs, dirProvider)).To(BeTrue())
+			Expect(start()).To(MatchError("Setting up Nats Firewall: lookup failed"))
+		})
+
 		Context("when the lock file exists", func() {
 			BeforeEach(func() {
 				lockFile := filepath.Join(dirProvider.BoshDir(), "dns")

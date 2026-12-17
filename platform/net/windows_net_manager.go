@@ -17,6 +17,7 @@ import (
 )
 
 type WindowsNetManager struct {
+	configureFirewall             func([]string) error
 	runner                        boshsys.CmdRunner
 	interfaceConfigurationCreator InterfaceConfigurationCreator
 	macAddressDetector            MACAddressDetector
@@ -37,6 +38,7 @@ func NewWindowsNetManager(
 	dirProvider boshdirs.Provider,
 ) Manager {
 	return WindowsNetManager{
+		configureFirewall:             SetupNatsFirewall,
 		runner:                        runner,
 		interfaceConfigurationCreator: interfaceConfigurationCreator,
 		macAddressDetector:            macAddressDetector,
@@ -110,9 +112,18 @@ func (net WindowsNetManager) SetupNetworking(networks boshsettings.Networks, mbu
 	if err := net.setupNetworkInterfaces(networks); err != nil {
 		return bosherr.WrapError(err, "setting up network interfaces")
 	}
+	if err := net.setupDNSIfNeeded(networks); err != nil {
+		return err
+	}
+
+	// Firewall rules last only for this process and can require DNS to resolve NATS hosts.
 	if err := net.setupFirewall(mbus); err != nil {
 		return bosherr.WrapError(err, "Setting up Nats Firewall")
 	}
+	return nil
+}
+
+func (net WindowsNetManager) setupDNSIfNeeded(networks boshsettings.Networks) error {
 	if LockFileExistsForDNS(net.fs, net.dirProvider) {
 		return nil
 	}
@@ -137,13 +148,14 @@ func (net WindowsNetManager) SetupNetworking(networks boshsettings.Networks, mbu
 
 	return nil
 }
+
 func (net WindowsNetManager) setupFirewall(mbus []string) error {
 	if len(mbus) == 0 {
 		net.logger.Info("NetworkSetup", "Skipping adding Firewall for outgoing nats. Mbus url is empty")
 		return nil
 	}
 	net.logger.Info("NetworkSetup", "Adding Firewall")
-	return SetupNatsFirewall(mbus)
+	return net.configureFirewall(mbus)
 }
 func (net WindowsNetManager) ComputeNetworkConfig(networks boshsettings.Networks) (
 	[]StaticInterfaceConfiguration,
