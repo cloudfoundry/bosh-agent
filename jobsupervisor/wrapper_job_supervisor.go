@@ -251,7 +251,6 @@ func (w *wrapperJobSupervisor) RemoveAllJobs() error {
 	w.cancelRebootHooks()
 	return w.delegate.RemoveAllJobs()
 }
-
 // failureMonitor is a supervisor whose failure alerts can be held while a
 // planned change runs.
 type failureMonitor interface {
@@ -259,7 +258,7 @@ type failureMonitor interface {
 }
 
 // MonitorJobFailures holds systemd failure alerts while the reboot sequence
-// starts the jobs: it is a planned start, and its failures are reported
+// (Q6) starts the jobs: it is a planned start, and its failures are reported
 // through the instance status.
 func (w *wrapperJobSupervisor) MonitorJobFailures(handler JobFailureHandler) error {
 	if monitor, ok := w.delegate.(failureMonitor); ok {
