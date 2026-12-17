@@ -269,7 +269,7 @@ const kernelBootIDPath = "/proc/sys/kernel/random/boot_id"
 
 // recoverJobs restores systemd jobs after bootstrap. On a reboot (a new kernel
 // boot ID) of an instance with a committed spec and no Director stop intent,
-// it leaves starting jobs to the Q6 reboot sequence and returns a function
+// it leaves starting jobs to the reboot sequence and returns a function
 // that launches that sequence in the background once scripts can run.
 func recoverJobs(
 	fs boshsys.FileSystem,
@@ -300,7 +300,7 @@ func recoverJobs(
 		}
 	}
 	// Monit restores a `monit stop` from its own state file across a reboot,
-	// but bosh-job-ctl local stops are cleared at boot (Q12), so start every
+	// but bosh-job-ctl local stops are cleared at boot, so start every
 	// Monit job unless the Director stopped the instance. The agent isn't on
 	// NATS yet, so no Director action can race this. A failure is logged, not
 	// fatal: agent startup must not depend on Monit, the jobs then report

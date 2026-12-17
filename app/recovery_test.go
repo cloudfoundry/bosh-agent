@@ -144,7 +144,7 @@ func TestRecoveryOnAFreshVMOnlyRecordsTheBootID(t *testing.T) {
 }
 
 // Monit 5.2.5 keeps a bosh-job-ctl (monit) stop across a reboot, but local
-// stops are cleared at boot (Q12), so the agent starts Monit's jobs again.
+// stops are cleared at boot, so the agent starts Monit's jobs again.
 func TestRecoveryAfterRebootStartsMonitJobs(t *testing.T) {
 	fs, specService, supervisor := recoveryFixture(t, "old-boot", true)
 	if _, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor, boshlog.NewLogger(boshlog.LevelNone)); err != nil {

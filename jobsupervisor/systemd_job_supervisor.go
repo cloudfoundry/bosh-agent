@@ -70,7 +70,7 @@ func (s *systemdJobSupervisor) ConfigureBPMJob(jobName string, _ int, configPath
 }
 
 // RecoverBPMJobs restores the installed units after bootstrap. With
-// deferStart (a reboot that runs the Q6 sequence) it only regenerates units:
+// deferStart (a reboot, where pre-start runs before jobs start) it only regenerates units:
 // the reboot sequence starts them after pre-start.
 func (s *systemdJobSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
 	var selected []models.Job
@@ -317,7 +317,7 @@ func (s *systemdJobSupervisor) StartBPMJobs() error {
 }
 
 // WaitBPMJobsFirstTry waits until every unit is active on its first attempt
-// or has failed it (Q6).
+// or has failed it.
 func (s *systemdJobSupervisor) WaitBPMJobsFirstTry(ctx context.Context) error {
 	units := s.units()
 	if len(units) == 0 {

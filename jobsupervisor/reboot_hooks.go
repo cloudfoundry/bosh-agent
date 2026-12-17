@@ -21,7 +21,7 @@ type bpmStarter interface {
 	WaitBPMJobsFirstTry(ctx context.Context) error
 }
 
-// rebootHooks is one in-flight reboot sequence (Q6). Any Director lifecycle
+// rebootHooks is one in-flight reboot sequence. Any Director lifecycle
 // action cancels it: steps not yet begun never run, and a start is never
 // issued after the action, because cancel and start take the same lock.
 type rebootHooks struct {

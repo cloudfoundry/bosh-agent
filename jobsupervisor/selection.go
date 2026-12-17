@@ -29,7 +29,7 @@ func ResolveJobSupervisor(schemaVersion, configured string) (string, error) {
 }
 
 // RebootHookJobs returns the jobs whose pre-start and post-start rerun on a
-// reboot (Q6): every schema_version >= 2 job, whatever its supervisor.
+// reboot: every schema_version >= 2 job, whatever its supervisor.
 func RebootHookJobs(jobs []models.Job) ([]models.Job, error) {
 	var result []models.Job
 	for _, job := range jobs {
@@ -45,7 +45,7 @@ func RebootHookJobs(jobs []models.Job) ([]models.Job, error) {
 }
 
 // ResolveStartsAfter resolves the starts_after the Director and CLI pass as
-// declared (Q11) for a VM whose supervisor: bpm jobs run under systemd. On
+// declared for a VM whose supervisor: bpm jobs run under systemd. On
 // legacy platforms every job falls back to Monit and starts_after is unused.
 // It returns, for each systemd job with dependencies left, the systemd jobs
 // it starts after.
@@ -63,7 +63,7 @@ func ResolveStartsAfter(jobs []models.Job) (map[string][]string, error) {
 	return resolveStartsAfter(declared)
 }
 
-// resolveStartsAfter applies Q11's rules to declared, keyed by the jobs
+// resolveStartsAfter applies the starts_after rules to declared, keyed by the jobs
 // systemd supervises on this VM: it drops dependencies that are not keys
 // (jobs absent from the instance, or supervised by Monit or by nothing) and
 // rejects a cycle among the rest with an error naming the jobs in it.

@@ -152,7 +152,7 @@ func (m monitJobSupervisor) Start() error {
 
 // StartMonitJobs starts every service in group vcap without touching the
 // Director's stopped marker. After a reboot it starts jobs Monit kept
-// stopped from a bosh-job-ctl (monit) stop, which Q12 clears at boot.
+// stopped from a bosh-job-ctl (monit) stop, which is cleared at boot.
 func (m monitJobSupervisor) StartMonitJobs() error {
 	services, err := m.client.ServicesInGroup("vcap")
 	if err != nil {
