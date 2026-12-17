@@ -120,6 +120,7 @@ func NewProvider(logger boshlog.Logger, dirProvider boshdirs.Provider, statsColl
 		clock,
 		fs,
 		dirProvider,
+		boshnet.SetupNatsFirewall,
 	)
 
 	ubuntuCertManager := boshcert.NewUbuntuCertManager(fs, runner, 60, logger)
