@@ -87,18 +87,10 @@ func TestSystemdAlertsACrashAndRecoveryBetweenTwoPollsOnce(t *testing.T) {
 		t.Fatalf("Health Monitor alert = %#v, %v (ignorable %v)", alert, err, adapter.IsIgnorable())
 	}
 
-	// Recovered: active with no further restart over a whole poll. Monit's
-	// recovery event, which the adapter ignores, so like Monit the Health
-	// Monitor gets no alert for it.
+	// A single healthy poll does not close the failure. Recovery is emitted
+	// only after the unit remains healthy for the full recovery window.
 	poll()
-	recovery := recorder.last()
-	expectAlerts(t, recorder, "api/web: exists/alert")
-	if recovery.Description != "process is running with pid 42" {
-		t.Fatalf("recovery = %#v", recovery)
-	}
-	if !boshalert.NewMonitAdapter(recovery, &fakesettings.FakeSettingsService{}, fakeclock.NewFakeClock(time.Now())).IsIgnorable() {
-		t.Fatal("recovery must map to an ignored Monit event, as Monit's does")
-	}
+	expectAlerts(t, recorder)
 	poll()
 	expectAlerts(t, recorder)
 }
@@ -129,7 +121,57 @@ func TestSystemdAlertsACrashLoopOnceAndAgainWhenSystemdGivesUp(t *testing.T) {
 	// A Director start resets the counter and the unit runs again.
 	l.must(l.sup.Start())
 	poll()
-	expectAlerts(t, recorder, "api/web: exists/alert")
+	expectAlerts(t, recorder)
+}
+
+func TestSystemdAlertsAttributeCheckerRestartsToTargets(t *testing.T) {
+	l := newLifecycle(t)
+	if err := l.fs.WriteFileString("/var/vcap/jobs/api/config/bpm.yml", `processes:
+- name: web
+- name: worker
+- name: checker
+  restarts_on_exit: [web, worker]
+`); err != nil {
+		t.Fatal(err)
+	}
+	l.running()
+	recorder := &alertRecorder{}
+	poll := jobsupervisor.NewSystemdFailurePoller(l.systemd, recorder.handle, nil)
+	poll()
+	expectAlerts(t, recorder)
+	l.systemctl.Set("bosh-job-api.checker.service", fakes.UnitState{ActiveState: "active", SubState: "running", NRestarts: 1})
+	poll()
+	alert := recorder.last()
+	expectAlerts(t, recorder, "api/web: does not exist/restart", "api/worker: does not exist/restart")
+	if alert.Description != "restarted because its health check api/checker failed" {
+		t.Fatalf("checker alert = %#v", alert)
+	}
+	adapter := boshalert.NewMonitAdapter(alert, &fakesettings.FakeSettingsService{}, fakeclock.NewFakeClock(time.Now()))
+	if severity, _ := adapter.Severity(); severity != boshalert.SeverityAlert {
+		t.Fatalf("checker alert severity = %d", severity)
+	}
+}
+
+func TestSystemdAlertsTargetCrashKeepsItsOwnDescription(t *testing.T) {
+	l := newLifecycle(t)
+	if err := l.fs.WriteFileString("/var/vcap/jobs/api/config/bpm.yml", `processes:
+- name: web
+- name: checker
+  restarts_on_exit: [web]
+`); err != nil {
+		t.Fatal(err)
+	}
+	l.running()
+	recorder := &alertRecorder{}
+	poll := jobsupervisor.NewSystemdFailurePoller(l.systemd, recorder.handle, nil)
+	poll()
+	l.systemctl.Set("bosh-job-api.web.service", fakes.UnitState{ActiveState: "active", SubState: "running", NRestarts: 1})
+	poll()
+	alert := recorder.last()
+	expectAlerts(t, recorder, "api/web: does not exist/restart")
+	if alert.Description != "process is not running" {
+		t.Fatalf("target crash alert = %#v", alert)
+	}
 }
 
 func TestSystemdAlertsACrashAfterAStartResetTheRestartCounter(t *testing.T) {
