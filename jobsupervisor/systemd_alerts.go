@@ -162,8 +162,8 @@ func (s *systemdJobSupervisor) pollJobFailures(monitor *systemdFailureMonitor, h
 		}
 		alerts := monitor.observe(unit, service, observation, unitPlanned)
 		if healthCheckFailedBy, found := healthCheckFailures[unit]; found {
-			alerts = monitor.observeFailure(unit, service, observation, unitPlanned, true,
-				fmt.Sprintf("restarted because its health check %s failed", healthCheckFailedBy))
+			alerts = append(alerts, monitor.observeFailure(unit, service, observation, unitPlanned, true,
+				fmt.Sprintf("restarted because its health check %s failed", healthCheckFailedBy))...)
 		}
 		for _, alert := range alerts {
 			if err := handler(alert); err != nil {

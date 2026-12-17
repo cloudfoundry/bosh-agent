@@ -165,6 +165,7 @@ func TestSystemdAlertsTargetCrashKeepsItsOwnDescription(t *testing.T) {
 	recorder := &alertRecorder{}
 	poll := jobsupervisor.NewSystemdFailurePoller(l.systemd, recorder.handle, nil)
 	poll()
+	l.systemctl.Set("bosh-job-api.checker.service", fakes.UnitState{ActiveState: "active", SubState: "running", NRestarts: 1})
 	l.systemctl.Set("bosh-job-api.web.service", fakes.UnitState{ActiveState: "active", SubState: "running", NRestarts: 1})
 	poll()
 	alert := recorder.last()
