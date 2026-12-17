@@ -52,8 +52,21 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 
 		startResult := make(chan error, 1)
 		go func() { startResult <- testEnvironment.AgentClient.Start() }()
+		var startErr error
+		startFinished := false
 
 		Eventually(func() bool {
+			if !startFinished {
+				select {
+				case startErr = <-startResult:
+					startFinished = true
+				default:
+				}
+			}
+			if startFinished {
+				Expect(startErr).To(Succeed())
+				return true
+			}
 			_, err := testEnvironment.RunCommand("sudo test -f /var/vcap/data/web/server.started")
 			return err == nil
 		}, time.Minute, time.Second).Should(BeTrue())
@@ -72,7 +85,10 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 			}
 			return output
 		}, time.Minute, time.Second).Should(ContainSubstring("ready"))
-		Expect(<-startResult).To(Succeed())
+		if !startFinished {
+			startErr = <-startResult
+		}
+		Expect(startErr).To(Succeed())
 		state, err = testEnvironment.AgentClient.GetState()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(state.JobState).To(Equal("running"))
