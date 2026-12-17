@@ -4,7 +4,9 @@ package jobsupervisor_test
 
 import (
 	"testing"
+	"time"
 
+	boshalert "github.com/cloudfoundry/bosh-agent/v2/agent/alert"
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 
 	"github.com/cloudfoundry/bosh-agent/v2/jobsupervisor"
@@ -158,5 +160,60 @@ func TestDirectorStoppedInstanceWithRemovedJobsIsNotHealthy(t *testing.T) {
 				t.Fatalf("configured instance with no jobs and no stop = %q, want running", got)
 			}
 		})
+	}
+}
+
+// blockingMonitor stands in for Monit's SMTP alert server, which serves until
+// the agent exits.
+type blockingMonitor struct {
+	*fakes.FakeJobSupervisor
+	release chan struct{}
+}
+
+func (m *blockingMonitor) MonitorJobFailures(handler jobsupervisor.JobFailureHandler) error {
+	if err := m.FakeJobSupervisor.MonitorJobFailures(handler); err != nil {
+		return err
+	}
+	<-m.release
+	return nil
+}
+
+// The agent calls MonitorJobFailures once, at startup, before any job may be
+// configured (fresh VM). Both monitors must run for the agent's lifetime, and
+// Monit's blocking server must not keep systemd's from running.
+func TestCompositeSupervisorMonitorsMonitAndSystemdFailuresSideBySide(t *testing.T) {
+	monit := &blockingMonitor{FakeJobSupervisor: fakes.NewFakeJobSupervisor(), release: make(chan struct{})}
+	systemd := fakes.NewFakeJobSupervisor()
+	monit.JobFailureAlert = &boshalert.MonitAlert{Service: "legacy"}
+	systemd.JobFailureAlert = &boshalert.MonitAlert{Service: "api/web"}
+	composite := jobsupervisor.NewCompositeJobSupervisor(monit, systemd, boshlog.NewLogger(boshlog.LevelNone))
+
+	alerts := make(chan string, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- composite.MonitorJobFailures(func(alert boshalert.MonitAlert) error {
+			alerts <- alert.Service
+			return nil
+		})
+	}()
+	got := map[string]bool{}
+	for len(got) < 2 {
+		select {
+		case service := <-alerts:
+			got[service] = true
+		case err := <-done:
+			t.Fatalf("MonitorJobFailures returned %v before both monitors ran; alerts %v", err, got)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("alerts from both supervisors not delivered on a fresh VM: %v", got)
+		}
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("MonitorJobFailures returned %v while Monit's server still serves", err)
+	default:
+	}
+	close(monit.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
