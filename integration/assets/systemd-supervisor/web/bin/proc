@@ -1,10 +1,10 @@
 #!/bin/bash
 # proc <job> <name>: logs, optional delayed ready file, optional TERM-ignoring.
-job=$1 name=$2; d=/var/vcap/data/$job; mkdir -p "$d" /var/vcap/sys/log/systemd-supervisor; rm -f "$d/$name.ready"
+job=$1 name=$2; d=/var/vcap/data/$job; mkdir -p "$d" /var/vcap/data/systemd-supervisor; rm -f "$d/$name.ready"
 touch "$d/$name.started"
 db_ready=no; test ! -e /var/vcap/data/db/db.ready || db_ready=yes
-echo "start $job/$name db_ready_at_start=$db_ready" >> /var/vcap/sys/log/systemd-supervisor/events.log
-if [ "${IGNORE_TERM:-}" = 1 ]; then trap 'echo "stop $job/$name" >> /var/vcap/sys/log/systemd-supervisor/events.log' TERM
-else trap 'echo "stop $job/$name" >> /var/vcap/sys/log/systemd-supervisor/events.log; exit 0' TERM; fi
+echo "start $job/$name db_ready_at_start=$db_ready" >> /var/vcap/data/systemd-supervisor/events.log
+if [ "${IGNORE_TERM:-}" = 1 ]; then trap 'echo "stop $job/$name" >> /var/vcap/data/systemd-supervisor/events.log' TERM
+else trap 'echo "stop $job/$name" >> /var/vcap/data/systemd-supervisor/events.log; exit 0' TERM; fi
 ( sleep ${READY_AFTER:-0}; touch $d/$name.ready ) &
 while true; do sleep 1 & wait $!; done

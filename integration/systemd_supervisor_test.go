@@ -42,7 +42,7 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 
 	JustBeforeEach(func() {
 		Expect(testEnvironment.WaitForAgent()).To(Succeed())
-		_, err := testEnvironment.RunCommand("sudo mkdir -p /var/vcap/data /var/vcap/packages/bpm/bin && sudo install -d -o vcap -g vcap /var/vcap/sys/log/systemd-supervisor && sudo install -m 0755 /var/vcap/bosh/bpm-bin/runc /var/vcap/packages/bpm/bin/runc && sudo install -m 0755 /var/vcap/bosh/bpm-bin/tini /var/vcap/packages/bpm/bin/tini")
+		_, err := testEnvironment.RunCommand("sudo mkdir -p /var/vcap/data /var/vcap/packages/bpm/bin && sudo install -m 0755 /var/vcap/bosh/bpm-bin/runc /var/vcap/packages/bpm/bin/runc && sudo install -m 0755 /var/vcap/bosh/bpm-bin/tini /var/vcap/packages/bpm/bin/tini")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(testEnvironment.CreateBlobFromAsset("systemd-supervisor/rendered.tgz", "systemd-templates")).To(Succeed())
 	})
@@ -78,7 +78,7 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 		}
 		Expect(state.JobState).To(Equal("starting"))
 		Eventually(func() bool {
-			return remoteFileContains("/var/vcap/sys/log/systemd-supervisor/events.log", "start web/server db_ready_at_start=yes")
+			return remoteFileContains("/var/vcap/data/systemd-supervisor/events.log", "start web/server db_ready_at_start=yes")
 		}, time.Minute, time.Second).Should(BeTrue())
 		output, err := remoteCommand("systemctl show bosh-job-web.server.service -p ActiveState --value")
 		Expect(err).NotTo(HaveOccurred())
@@ -104,14 +104,14 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 		applySystemdJobs("db", "web")
 		Expect(testEnvironment.AgentClient.Start()).To(Succeed())
 		Eventually(func() bool {
-			return remoteFileContains("/var/vcap/sys/log/systemd-supervisor/events.log", "start web/server")
+			return remoteFileContains("/var/vcap/data/systemd-supervisor/events.log", "start web/server")
 		}, time.Minute, time.Second).Should(BeTrue())
 
 		_, err := testEnvironment.AgentClient.Drain("shutdown")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(testEnvironment.AgentClient.Stop()).To(Succeed())
 
-		events, err := testEnvironment.RunCommand("sudo cat /var/vcap/sys/log/systemd-supervisor/events.log")
+		events, err := testEnvironment.RunCommand("sudo cat /var/vcap/data/systemd-supervisor/events.log")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(events).To(ContainSubstring("drain web"))
 		Expect(strings.Index(events, "stop web/")).To(BeNumerically("<", strings.Index(events, "stop db/")))
@@ -198,7 +198,7 @@ func applySystemdJobs(jobNames ...string) {
 		Job:               applyspec.Job{Name: "systemd-integration", Templates: templates},
 		RenderedTemplatesArchive: applyspec.RenderedTemplatesArchiveSpec{
 			BlobstoreID: "systemd-templates",
-			SHA1:        "db8027eb259e76c8c5a0b250c40645d34e35f5a6",
+			SHA1:        "81c65a5d73eeb4dbb484701944dbb26d88ff1c6e",
 		},
 	})
 	Expect(err).NotTo(HaveOccurred())

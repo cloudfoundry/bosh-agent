@@ -1,3 +1,4 @@
 #!/bin/bash
-echo "drain web" >> /var/vcap/sys/log/systemd-supervisor/events.log
+mkdir -p /var/vcap/data/systemd-supervisor
+echo "drain web" >> /var/vcap/data/systemd-supervisor/events.log
 echo 0
