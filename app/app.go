@@ -296,7 +296,7 @@ func recoverJobs(
 		RecoverBPMJobs([]boshmodels.Job, bool) error
 	}); ok {
 		if err := recoverer.RecoverBPMJobs(jobs, runRebootHooks); err != nil {
-			return nil, bosherr.WrapError(err, "Recovering systemd jobs")
+			logger.Error("app", "Recovering systemd jobs: %s", err)
 		}
 	}
 	// Monit restores a `monit stop` from its own state file across a reboot,

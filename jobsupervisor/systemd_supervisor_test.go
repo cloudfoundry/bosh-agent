@@ -157,6 +157,43 @@ func TestSystemdSupervisorRecoveryStartsJobsWhenUnitsAreMissingWithoutARebootSeq
 	}
 }
 
+func TestSystemdSupervisorReportsFailingWhenRecoveryCannotReadAJobConfig(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	recoverer := supervisor.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	})
+	if err := recoverer.RecoverBPMJobs([]models.Job{{Name: "db", Supervisor: "bpm", SchemaVersion: "2.0"}}, false); err == nil {
+		t.Fatal("recovery unexpectedly succeeded without db's BPM config")
+	}
+	if got := supervisor.Status(); got != "failing" {
+		t.Fatalf("status after recovery failure = %q, want failing", got)
+	}
+}
+
+func TestSystemdSupervisorApplyReplacesPartialRecoveryConfiguration(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	if err := fs.WriteFileString("/var/vcap/jobs/api/config/bpm.yml", "processes:\n- name: web\n"); err != nil {
+		t.Fatal(err)
+	}
+	runner := fakesys.NewFakeCmdRunner()
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	recoverer := supervisor.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	})
+	if err := recoverer.RecoverBPMJobs([]models.Job{
+		{Name: "api", Supervisor: "bpm", SchemaVersion: "2.0"},
+		{Name: "db", Supervisor: "bpm", SchemaVersion: "2.0"},
+	}, true); err == nil {
+		t.Fatal("recovery unexpectedly succeeded without db's BPM config")
+	}
+	supervisor.(interface{ BeginJobConfiguration() }).BeginJobConfiguration()
+	if got := len(supervisor.(*systemdJobSupervisor).jobs); got != 0 {
+		t.Fatalf("apply retained %d partially recovered BPM jobs, want none", got)
+	}
+}
+
 func TestSystemdSupervisorRecoveryHonorsDirectorStopIntent(t *testing.T) {
 	fs := fakesys.NewFakeFileSystem()
 	runner := fakesys.NewFakeCmdRunner()

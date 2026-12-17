@@ -37,6 +37,23 @@ func TestCompositeSupervisorTracksRegistrationByIdentity(t *testing.T) {
 	}
 }
 
+func TestCompositeSupervisorReportsFailingWhenBPMRecoveryFails(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	monit := fakes.NewFakeJobSupervisor()
+	systemd := jobsupervisor.NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	composite := jobsupervisor.NewCompositeJobSupervisor(monit, systemd, boshlog.NewLogger(boshlog.LevelNone))
+	recoverer := composite.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	})
+	if err := recoverer.RecoverBPMJobs([]models.Job{{Name: "db", Supervisor: "bpm", SchemaVersion: "2.0"}}, false); err == nil {
+		t.Fatal("recovery unexpectedly succeeded without db's BPM config")
+	}
+	if got := composite.Status(); got != "failing" {
+		t.Fatalf("status after BPM recovery failure = %q, want failing", got)
+	}
+}
+
 type monitStarterFake struct {
 	*fakes.FakeJobSupervisor
 	monitJobStarts int

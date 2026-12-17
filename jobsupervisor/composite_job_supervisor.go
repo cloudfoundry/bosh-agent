@@ -77,12 +77,11 @@ func (s *compositeJobSupervisor) ConfigureBPMJob(name string, index int, path st
 }
 
 func (s *compositeJobSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
+	var recoveryErr error
 	if recoverer, ok := s.systemd.(interface {
 		RecoverBPMJobs([]models.Job, bool) error
 	}); ok {
-		if err := recoverer.RecoverBPMJobs(jobs, deferStart); err != nil {
-			return err
-		}
+		recoveryErr = recoverer.RecoverBPMJobs(jobs, deferStart)
 	}
 	s.mu.Lock()
 	s.configured = true
@@ -100,7 +99,7 @@ func (s *compositeJobSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bo
 		}
 	}
 	s.mu.Unlock()
-	return nil
+	return recoveryErr
 }
 
 func (s *compositeJobSupervisor) RemoveAllJobs() error {

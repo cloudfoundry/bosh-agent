@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	boshlog "github.com/cloudfoundry/bosh-utils/logger"
+	"github.com/cloudfoundry/bosh-utils/logger/loggerfakes"
 	fakesys "github.com/cloudfoundry/bosh-utils/system/fakes"
 
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec"
@@ -25,6 +26,7 @@ type recoveringSupervisor struct {
 
 	monitStarts   int
 	monitStartErr error
+	recoveryErr   error
 }
 
 func (s *recoveringSupervisor) StartMonitJobs() error {
@@ -34,7 +36,7 @@ func (s *recoveringSupervisor) StartMonitJobs() error {
 
 func (s *recoveringSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
 	s.recovered, s.deferStart = jobs, &deferStart
-	return nil
+	return s.recoveryErr
 }
 
 func (s *recoveringSupervisor) StartRebootHooks(runScript func(string) error) <-chan struct{} {
@@ -164,5 +166,25 @@ func TestRecoveryAfterRebootContinuesWhenMonitJobsFailToStart(t *testing.T) {
 	}
 	if supervisor.monitStarts != 1 || startHooks == nil {
 		t.Fatalf("monitStarts=%d hooks scheduled=%v", supervisor.monitStarts, startHooks != nil)
+	}
+}
+
+func TestRecoveryAfterRebootContinuesWhenSystemdJobsFailToRecover(t *testing.T) {
+	fs, specService, supervisor := recoveryFixture(t, "old-boot", true)
+	supervisor.recoveryErr = errors.New("Reading config/bpm.yml for job db: no such file")
+	logger := &loggerfakes.FakeLogger{}
+	startHooks, err := recoverJobs(fs, boshdirs.NewProvider("/var/vcap"), specService, "/var/vcap/bosh/spec.json", bootIDPath, supervisor, logger)
+	if err != nil {
+		t.Fatalf("a systemd recovery failure must not fail agent startup: %v", err)
+	}
+	if startHooks == nil {
+		t.Fatal("systemd recovery failure prevented reboot hooks from being scheduled")
+	}
+	if logger.ErrorCallCount() != 1 {
+		t.Fatalf("logged systemd recovery failure %d times, want 1", logger.ErrorCallCount())
+	}
+	_, message, args := logger.ErrorArgsForCall(0)
+	if !strings.Contains(message, "Recovering systemd jobs") || len(args) != 1 || args[0] != supervisor.recoveryErr {
+		t.Fatalf("logged message %q with args %v does not include systemd recovery failure", message, args)
 	}
 }

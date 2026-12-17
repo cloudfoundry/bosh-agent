@@ -31,14 +31,15 @@ type bpmJobRegistration struct {
 }
 
 type systemdJobSupervisor struct {
-	fs          boshsys.FileSystem
-	runner      systemctl
-	logger      boshlog.Logger
-	dirProvider boshdir.Provider
-	mu          sync.Mutex
-	jobs        map[string]bpmJobRegistration
-	restarts    map[string]string
-	configured  bool
+	fs             boshsys.FileSystem
+	runner         systemctl
+	logger         boshlog.Logger
+	dirProvider    boshdir.Provider
+	mu             sync.Mutex
+	jobs           map[string]bpmJobRegistration
+	restarts       map[string]string
+	configured     bool
+	recoveryFailed bool
 	// awaitingJobs is set by RemoveAllJobs until the next job configuration,
 	// so the apply step's Reload leaves the installed units alone.
 	awaitingJobs bool
@@ -72,7 +73,17 @@ func (s *systemdJobSupervisor) ConfigureBPMJob(jobName string, _ int, configPath
 // RecoverBPMJobs restores the installed units after bootstrap. With
 // deferStart (a reboot, where pre-start runs before jobs start) it only regenerates units:
 // the reboot sequence starts them after pre-start.
-func (s *systemdJobSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
+func (s *systemdJobSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) (err error) {
+	s.mu.Lock()
+	s.recoveryFailed = false
+	s.mu.Unlock()
+	defer func() {
+		if err != nil {
+			s.mu.Lock()
+			s.recoveryFailed = true
+			s.mu.Unlock()
+		}
+	}()
 	var selected []models.Job
 	for _, job := range jobs {
 		supervisor, err := ResolveJobSupervisor(job.SchemaVersion, job.Supervisor)
@@ -173,6 +184,7 @@ func (s *systemdJobSupervisor) BeginJobConfiguration() {
 	s.mu.Lock()
 	s.jobs = make(map[string]bpmJobRegistration)
 	s.configured = true
+	s.recoveryFailed = false
 	s.awaitingJobs = false
 	s.mu.Unlock()
 }
@@ -368,6 +380,12 @@ func (s *systemdJobSupervisor) Unmonitor() error {
 }
 
 func (s *systemdJobSupervisor) Status() string {
+	s.mu.Lock()
+	recoveryFailed := s.recoveryFailed
+	s.mu.Unlock()
+	if recoveryFailed {
+		return "failing"
+	}
 	if len(s.units()) == 0 {
 		if !s.isConfigured() {
 			return "unknown"
