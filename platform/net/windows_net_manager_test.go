@@ -365,9 +365,17 @@ var _ = Describe("WindowsNetManager", func() {
 				}, " "),
 				fakesys.FakeCmdResult{Error: errors.New("fake-err")},
 			)
-			err := setupNetworking(boshsettings.Networks{"static-1": network})
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(Equal("Setting DNS servers: fake-err"))
+			firewallCalled := false
+			netManager = WithWindowsFirewall(netManager, func([]string) error {
+				firewallCalled = true
+				return nil
+			})
+
+			go clock.WaitForWatcherAndIncrement(5 * time.Second)
+			err := netManager.SetupNetworking(boshsettings.Networks{"static-1": network}, []string{"nats://nats.example.test:4222"}, nil)
+			Expect(err).To(MatchError("Setting DNS servers: fake-err"))
+			Expect(firewallCalled).To(BeFalse())
+			Expect(LockFileExistsForDNS(fs, dirProvider)).To(BeFalse())
 		})
 
 		It("returns error if resetting DNS servers fails", func() {
