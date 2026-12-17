@@ -57,6 +57,11 @@ var _ = Describe("generated systemd units", func() {
 		for _, name := range unitNames {
 			contents, err := fs.ReadFileString(filepath.Join("/run/systemd/system", name))
 			Expect(err).NotTo(HaveOccurred())
+			if name == "bosh-job-api.checker.service" {
+				Expect(contents).To(ContainSubstring("RestartSec=1s"))
+			} else {
+				Expect(contents).To(ContainSubstring("RestartSec=10s"))
+			}
 			Expect(os.WriteFile(filepath.Join(unitDirectory, name), []byte(contents), 0644)).To(Succeed())
 		}
 		target, err := fs.ReadFileString("/run/systemd/system/bosh-jobs.target")

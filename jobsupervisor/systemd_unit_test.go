@@ -40,6 +40,9 @@ func TestGenerateSystemdUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(checkerUnit, "RestartSec=1s") {
+		t.Errorf("checker unit should use a short restart delay:\n%s", checkerUnit)
+	}
 	if strings.Contains(checkerUnit, "PartOf="+systemdUnitName("api-job", "api")) {
 		t.Errorf("checker unit must not depend on itself:\n%s", checkerUnit)
 	}

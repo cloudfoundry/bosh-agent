@@ -75,6 +75,11 @@ func generateSystemdUnit(jobName string, process bpmProcess, bpmPath string, aft
 		}
 	}
 	unitName := systemdUnitName(jobName, process.Name)
+	restartSec := "10s"
+	if len(process.RestartsOnExit) > 0 {
+		// The checker's own startup grace bounds how often its targets can restart.
+		restartSec = "1s"
+	}
 	var after, partOf strings.Builder
 	sort.Strings(afterUnits)
 	for _, dependency := range afterUnits {
@@ -112,6 +117,6 @@ ExecStart=%s run --systemd %s -p %s
 ExecStopPost=%s stop %s -p %s
 TimeoutStopSec=20s
 Restart=always
-RestartSec=10s
-`, jobName, process.Name, unitName, after.String(), partOf.String(), timeout, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg), nil
+RestartSec=%s
+`, jobName, process.Name, unitName, after.String(), partOf.String(), timeout, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg, restartSec), nil
 }
