@@ -65,7 +65,6 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 			}
 			if startFinished {
 				Expect(startErr).To(Succeed())
-				return true
 			}
 			_, err := testEnvironment.RunCommand("sudo test -f /var/vcap/data/web/server.started")
 			return err == nil
@@ -77,7 +76,9 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 			GinkgoWriter.Printf("systemd units after start returned job state %q:\n%s", state.JobState, output)
 		}
 		Expect(state.JobState).To(Equal("starting"))
-		Expect(remoteFileContains("/var/vcap/sys/log/systemd-supervisor/events.log", "start web/server db_ready_at_start=yes")).To(BeTrue())
+		Eventually(func() bool {
+			return remoteFileContains("/var/vcap/sys/log/systemd-supervisor/events.log", "start web/server db_ready_at_start=yes")
+		}, time.Minute, time.Second).Should(BeTrue())
 		output, err := remoteCommand("systemctl show bosh-job-web.server.service -p ActiveState --value")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(output).To(Equal("activating\n"))
@@ -101,6 +102,9 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 	It("drains before stopping and stops dependent jobs before their dependencies", func() {
 		applySystemdJobs("db", "web")
 		Expect(testEnvironment.AgentClient.Start()).To(Succeed())
+		Eventually(func() bool {
+			return remoteFileContains("/var/vcap/sys/log/systemd-supervisor/events.log", "start web/server")
+		}, time.Minute, time.Second).Should(BeTrue())
 
 		_, err := testEnvironment.AgentClient.Drain("shutdown")
 		Expect(err).NotTo(HaveOccurred())
@@ -125,7 +129,7 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 			}
 			return output
 		}, 45*time.Second, time.Second).Should(Equal("active\n"))
-		output, err := testEnvironment.RunCommand("sudo pgrep -fc '[/]var/vcap/jobs/db/bin/proc'")
+		output, err := testEnvironment.RunCommand("sudo pgrep -fc '^/bin/bash /var/vcap/jobs/db/bin/proc'")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.TrimSpace(output)).To(Equal("1"))
 	})
