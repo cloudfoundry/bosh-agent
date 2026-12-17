@@ -364,21 +364,7 @@ func (s *systemdJobSupervisor) StopAndWait() error {
 }
 
 func (s *systemdJobSupervisor) Unmonitor() error {
-	for _, unit := range s.units() {
-		dropIn := filepath.Join(systemdUnitDirectory, unit+".d", "agent-drain.conf")
-		if err := s.fs.MkdirAll(filepath.Dir(dropIn), 0755); err != nil {
-			return bosherr.WrapErrorf(err, "Creating drain drop-in for %s", unit)
-		}
-		if err := s.fs.WriteFileString(dropIn, "[Service]\nRestart=no\n"); err != nil {
-			return bosherr.WrapErrorf(err, "Writing drain drop-in for %s", unit)
-		}
-	}
-	if len(s.units()) > 0 {
-		if _, _, _, err := s.runner.RunCommand("systemctl", "daemon-reload"); err != nil {
-			return bosherr.WrapError(err, "Reloading systemd after unmonitor")
-		}
-	}
-	return nil
+	return UnmonitorSystemdUnits(s.fs, s.runner, s.units())
 }
 
 func (s *systemdJobSupervisor) Status() string {

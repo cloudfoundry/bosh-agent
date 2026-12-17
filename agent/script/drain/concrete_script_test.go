@@ -132,6 +132,24 @@ var _ = Describe("ConcreteScript", func() {
 			Expect(runner.RunComplexCommands[0]).To(Equal(expectedCmd))
 		})
 
+		It("fails on non-zero exit and includes the drain output", func() {
+			runner.AddProcess(jobChangedFullCommand,
+				&fakesys.FakeProcess{WaitResult: boshsys.Result{Stdout: "0", Stderr: "drain failed", ExitStatus: 1, Error: errors.New("exit status 1")}})
+
+			err := script.Run()
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("drain failed"))
+		})
+
+		It("includes invalid drain output in the error", func() {
+			runner.AddProcess(jobChangedFullCommand,
+				&fakesys.FakeProcess{WaitResult: boshsys.Result{Stdout: "not-an-integer"}})
+
+			err := script.Run()
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("not-an-integer"))
+		})
+
 		It("sets the PATH environment variable", func() {
 			runner.AddProcess(jobChangedFullCommand,
 				&fakesys.FakeProcess{WaitResult: boshsys.Result{Stdout: "1"}})

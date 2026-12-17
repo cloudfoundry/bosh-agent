@@ -13,18 +13,31 @@ import (
 	"strings"
 	"time"
 
+	"code.cloudfoundry.org/clock"
 	bosherr "github.com/cloudfoundry/bosh-utils/errors"
+	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 	boshsys "github.com/cloudfoundry/bosh-utils/system"
 
 	boshas "github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec"
+	boshscript "github.com/cloudfoundry/bosh-agent/v2/agent/script"
+	boshdrain "github.com/cloudfoundry/bosh-agent/v2/agent/script/drain"
 	"github.com/cloudfoundry/bosh-agent/v2/jobsupervisor"
 	boshdir "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
 )
 
-const Usage = "usage: bosh-job-ctl stop [--process|-p <name>] <job> | start [--force] [--process|-p <name>] <job>"
+const Usage = "usage: bosh-job-ctl stop [--process|-p <name>] [--skip-drain] <job> | start [--force] [--process|-p <name>] <job>"
+
+const Help = Usage + `
+
+stop drains the whole job when its bin/drain script exists. --skip-drain stops without running drain.
+stop --process stops one process and never runs the job-level drain script.`
 
 type CmdRunner interface {
 	RunCommand(string, ...string) (string, string, int, error)
+}
+
+type drainCmdRunner interface {
+	RunComplexCommandAsync(boshsys.Command) (boshsys.Process, error)
 }
 
 type Controller struct {
@@ -48,13 +61,14 @@ type target struct {
 	processNames   []string
 	unitsByName    map[string]string
 	servicesByName map[string]string
+	spec           boshas.V1ApplySpec
 }
 
 func (c Controller) Run(args []string) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		return nil
 	}
-	command, job, process, force, err := parseArgs(args)
+	command, job, process, force, skipDrain, err := parseArgs(args)
 	if err != nil {
 		return bosherr.Error(Usage)
 	}
@@ -74,14 +88,14 @@ func (c Controller) Run(args []string) error {
 		}
 	}
 	if command == "stop" {
-		return c.stop(t, process != "")
+		return c.stop(t, process != "", skipDrain)
 	}
 	return c.start(t, process != "")
 }
 
-func parseArgs(args []string) (command, job, process string, force bool, err error) {
+func parseArgs(args []string) (command, job, process string, force, skipDrain bool, err error) {
 	if len(args) == 0 || args[0] != "stop" && args[0] != "start" {
-		return "", "", "", false, bosherr.Error(Usage)
+		return "", "", "", false, false, bosherr.Error(Usage)
 	}
 	command = args[0]
 	processSet := false
@@ -90,35 +104,101 @@ func parseArgs(args []string) (command, job, process string, force bool, err err
 		switch {
 		case arg == "--force" && command == "start":
 			force = true
+		case arg == "--skip-drain" && command == "stop":
+			skipDrain = true
 		case arg == "--process" || arg == "-p":
 			i++
 			if i == len(args) || processSet || args[i] == "" {
-				return "", "", "", false, bosherr.Error(Usage)
+				return "", "", "", false, false, bosherr.Error(Usage)
 			}
 			process = args[i]
 			processSet = true
 		case strings.HasPrefix(arg, "--process=") || strings.HasPrefix(arg, "-p="):
 			if processSet || strings.SplitN(arg, "=", 2)[1] == "" {
-				return "", "", "", false, bosherr.Error(Usage)
+				return "", "", "", false, false, bosherr.Error(Usage)
 			}
 			process = strings.SplitN(arg, "=", 2)[1]
 			processSet = true
 		case strings.HasPrefix(arg, "-") || job != "":
-			return "", "", "", false, bosherr.Error(Usage)
+			return "", "", "", false, false, bosherr.Error(Usage)
 		default:
 			job = arg
 		}
 	}
 	if job == "" {
-		return "", "", "", false, bosherr.Error(Usage)
+		return "", "", "", false, false, bosherr.Error(Usage)
 	}
-	return command, job, process, force, nil
+	return command, job, process, force, skipDrain, nil
 }
 
-func (c Controller) stop(t target, processSelected bool) error {
+func (c Controller) stop(t target, processSelected, skipDrain bool) error {
+	if !processSelected && !skipDrain {
+		drain, err := c.drainScript(t)
+		if err != nil {
+			return err
+		}
+		if drain != nil {
+			if err := c.unmonitorForDrain(t); err != nil {
+				if restoreErr := c.restoreAfterDrain(t); restoreErr != nil {
+					return bosherr.WrapErrorf(restoreErr, "Unmonitoring job %s for drain failed: %s", t.job, err)
+				}
+				return err
+			}
+			if err := drain.Run(); err != nil {
+				cleanupErr := c.restoreAfterDrain(t)
+				if cleanupErr != nil {
+					return bosherr.WrapErrorf(cleanupErr, "Drain failed for job %s: %s", t.job, err)
+				}
+				return bosherr.WrapErrorf(err, "Draining job %s", t.job)
+			}
+			if err := c.addLocalStopProcesses(t.job, t.processes); err != nil {
+				if restoreErr := c.restoreAfterDrain(t); restoreErr != nil {
+					return bosherr.WrapErrorf(restoreErr, "Recording local stop of job %s failed: %s", t.job, err)
+				}
+				return err
+			}
+			stopErr := c.stopTarget(t, false)
+			cleanupErr := jobsupervisor.ClearSystemdDrainDropIns(c.fs, c.runner, t.units)
+			if stopErr != nil {
+				if cleanupErr != nil {
+					return bosherr.WrapErrorf(stopErr, "Clearing drain overrides failed: %s", cleanupErr)
+				}
+				return stopErr
+			}
+			return cleanupErr
+		}
+	}
 	if err := c.addLocalStopProcesses(t.job, t.processes); err != nil {
 		return err
 	}
+	return c.stopTarget(t, processSelected)
+}
+
+func (c Controller) unmonitorForDrain(t target) error {
+	if len(t.units) > 0 {
+		return jobsupervisor.UnmonitorSystemdUnits(c.fs, c.runner, t.units)
+	}
+	for _, service := range t.services {
+		if _, _, _, err := c.runner.RunCommand(c.monitPath(), "unmonitor", service); err != nil {
+			return bosherr.WrapErrorf(err, "Unmonitoring service %s for drain", service)
+		}
+	}
+	return nil
+}
+
+func (c Controller) restoreAfterDrain(t target) error {
+	if len(t.units) > 0 {
+		return jobsupervisor.ClearSystemdDrainDropIns(c.fs, c.runner, t.units)
+	}
+	for _, service := range t.services {
+		if _, _, _, err := c.runner.RunCommand(c.monitPath(), "monitor", service); err != nil {
+			return bosherr.WrapErrorf(err, "Restoring monit service %s after drain", service)
+		}
+	}
+	return nil
+}
+
+func (c Controller) stopTarget(t target, processSelected bool) error {
 	if len(t.units) > 0 {
 		args := []string{"stop"}
 		if processSelected {
@@ -138,6 +218,19 @@ func (c Controller) stop(t target, processSelected bool) error {
 	return c.waitForMonit(t, func(status string) (bool, error) {
 		return status == "not monitored", nil
 	})
+}
+
+func (c Controller) drainScript(t target) (boshscript.CancellableScript, error) {
+	logger := boshlog.NewLogger(boshlog.LevelNone)
+	path := filepath.Join(c.dirProvider.JobBinDir(t.job), "drain"+boshscript.ScriptExt)
+	if !c.fs.FileExists(path) {
+		return nil, nil
+	}
+	runner, ok := c.runner.(drainCmdRunner)
+	if !ok {
+		return nil, bosherr.Error("Command runner cannot execute drain scripts")
+	}
+	return boshdrain.NewConcreteScript(c.fs, runner, t.job, path, boshdrain.NewShutdownParams(t.spec, nil), clock.NewClock(), logger), nil
 }
 
 func (c Controller) addLocalStopProcesses(job string, processes []string) error {
@@ -173,6 +266,9 @@ func (c Controller) start(t target, partial bool) error {
 		return err
 	}
 	if len(t.units) > 0 {
+		if err := jobsupervisor.ClearSystemdDrainDropIns(c.fs, c.runner, t.units); err != nil {
+			return err
+		}
 		if err := jobsupervisor.StartSystemdFirstTry(c.runner, t.units, t.units); err != nil {
 			return bosherr.WrapErrorf(err, "Starting job %s", t.job)
 		}
@@ -292,7 +388,7 @@ func (c Controller) target(job string) (target, error) {
 	if supervisor == "none" {
 		return target{}, bosherr.Errorf("Job %s has no supervised processes (supervisor: none)", job)
 	}
-	t := target{job: job, unitsByName: map[string]string{}, servicesByName: map[string]string{}}
+	t := target{job: job, spec: spec, unitsByName: map[string]string{}, servicesByName: map[string]string{}}
 	// The inventory, not the spec, says whether systemd runs the job: on
 	// platforms without systemd support a bpm job falls back to Monit.
 	if c.fs.FileExists(jobsupervisor.SystemdInventoryPath(c.dirProvider)) {

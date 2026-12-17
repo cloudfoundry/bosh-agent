@@ -3,11 +3,13 @@ package jobctl_test
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	boshsys "github.com/cloudfoundry/bosh-utils/system"
 	fakesys "github.com/cloudfoundry/bosh-utils/system/fakes"
 
 	"github.com/cloudfoundry/bosh-agent/v2/jobctl"
@@ -18,6 +20,7 @@ import (
 // scriptedRunner returns queued outputs per command line (the last repeats)
 // and records every command.
 type scriptedRunner struct {
+	*fakesys.FakeCmdRunner
 	mu       sync.Mutex
 	outputs  map[string][]string
 	errs     map[string]error
@@ -25,7 +28,14 @@ type scriptedRunner struct {
 }
 
 func newScriptedRunner() *scriptedRunner {
-	return &scriptedRunner{outputs: map[string][]string{}, errs: map[string]error{}}
+	return &scriptedRunner{FakeCmdRunner: fakesys.NewFakeCmdRunner(), outputs: map[string][]string{}, errs: map[string]error{}}
+}
+
+func (r *scriptedRunner) RunComplexCommandAsync(command boshsys.Command) (boshsys.Process, error) {
+	r.mu.Lock()
+	r.commands = append(r.commands, "drain "+strings.Join(append([]string{command.Name}, command.Args...), " "))
+	r.mu.Unlock()
+	return r.FakeCmdRunner.RunComplexCommandAsync(command)
 }
 
 func (r *scriptedRunner) on(command string, outputs ...string) { r.outputs[command] = outputs }
@@ -205,6 +215,124 @@ func TestStopMonitProcessRecordsAndStopsOnlyThatService(t *testing.T) {
 	stops := localStops(t, fs, dirs)
 	if len(stops) != 1 || strings.Join(stops[0].Processes, ",") != "postgres" {
 		t.Fatalf("local stop record = %#v", stops)
+	}
+}
+
+func drainCommand(job, change string) string {
+	if runtime.GOOS == "windows" {
+		return "powershell /var/vcap/jobs/" + job + "/bin/drain.ps1 " + change + " hash_unchanged"
+	}
+	return "/var/vcap/jobs/" + job + "/bin/drain " + change + " hash_unchanged"
+}
+
+func TestStopSystemdJobRunsShutdownDrainBeforeStoppingAndClearsDropIns(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	if err := fs.WriteFileString("/var/vcap/jobs/api/bin/drain", ""); err != nil {
+		t.Fatal(err)
+	}
+	runner.AddProcess(drainCommand("api", "job_shutdown"), &fakesys.FakeProcess{WaitResult: boshsys.Result{Stdout: "0"}})
+	if err := ctl.Run([]string{"stop", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(runner.commands, "\n"); got != "systemctl daemon-reload\ndrain "+drainCommand("api", "job_shutdown")+"\nsystemctl stop "+apiChk+" "+apiUnit+"\nsystemctl daemon-reload" {
+		t.Fatalf("stop command order = %q", got)
+	}
+	for _, unit := range []string{apiChk, apiUnit} {
+		if fs.FileExists("/run/systemd/system/" + unit + ".d/agent-drain.conf") {
+			t.Fatalf("drain drop-in remains for %s", unit)
+		}
+	}
+	if len(localStops(t, fs, dirs)) != 1 {
+		t.Fatal("successful drained stop did not record a local stop")
+	}
+}
+
+func TestShutdownDrainUsesStatusPollingForNegativeOutput(t *testing.T) {
+	fs, runner, _, ctl := setup(t)
+	if err := fs.WriteFileString("/var/vcap/jobs/api/bin/drain", ""); err != nil {
+		t.Fatal(err)
+	}
+	runner.AddProcess(drainCommand("api", "job_shutdown"), &fakesys.FakeProcess{WaitResult: boshsys.Result{Stdout: "-1"}})
+	runner.AddProcess(drainCommand("api", "job_check_status"), &fakesys.FakeProcess{WaitResult: boshsys.Result{Stdout: "0"}})
+	if err := ctl.Run([]string{"stop", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.ran("drain "+drainCommand("api", "job_shutdown")) || !runner.ran("drain "+drainCommand("api", "job_check_status")) {
+		t.Fatalf("dynamic drain did not poll status: %#v", runner.commands)
+	}
+	if len(runner.RunComplexCommands) != 2 || runner.RunComplexCommands[0].Env["BOSH_JOB_STATE"] == "" {
+		t.Fatalf("drain did not use agent shutdown environment: %#v", runner.RunComplexCommands)
+	}
+}
+
+func TestStopMonitJobUnmonitorsBeforeShutdownDrain(t *testing.T) {
+	fs, runner, _, ctl := setup(t)
+	if err := fs.WriteFileString("/var/vcap/jobs/db/bin/drain", ""); err != nil {
+		t.Fatal(err)
+	}
+	runner.AddProcess(drainCommand("db", "job_shutdown"), &fakesys.FakeProcess{WaitResult: boshsys.Result{Stdout: "0"}})
+	runner.on(monit+" summary", "Process 'pg-backup' not monitored\nFile 'pg-conf' not monitored\nProcess 'postgres' not monitored\n")
+	if err := ctl.Run([]string{"stop", "db"}); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(runner.commands, "\n")
+	if !strings.HasPrefix(got, monit+" unmonitor pg-backup\n"+monit+" unmonitor pg-conf\n"+monit+" unmonitor postgres\ndrain "+drainCommand("db", "job_shutdown")) {
+		t.Fatalf("Monit drain order = %q", got)
+	}
+}
+
+func TestFailedShutdownDrainLeavesJobRunningAndClearsDrainState(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	if err := fs.WriteFileString("/var/vcap/jobs/api/bin/drain", ""); err != nil {
+		t.Fatal(err)
+	}
+	runner.AddProcess(drainCommand("api", "job_shutdown"), &fakesys.FakeProcess{WaitResult: boshsys.Result{Stdout: "0", Stderr: "drain failed", ExitStatus: 1, Error: errors.New("exit status 1")}})
+	err := ctl.Run([]string{"stop", "api"})
+	if err == nil || !strings.Contains(err.Error(), "drain failed") {
+		t.Fatalf("want drain output in error, got %v", err)
+	}
+	if runner.ran("systemctl stop " + apiChk + " " + apiUnit) {
+		t.Fatalf("failed drain stopped the job: %#v", runner.commands)
+	}
+	if len(localStops(t, fs, dirs)) != 0 {
+		t.Fatal("failed drain recorded a local stop")
+	}
+	for _, unit := range []string{apiChk, apiUnit} {
+		if fs.FileExists("/run/systemd/system/" + unit + ".d/agent-drain.conf") {
+			t.Fatalf("failed drain left restart disabled for %s", unit)
+		}
+	}
+}
+
+func TestSkipDrainAndProcessStopDoNotRunDrain(t *testing.T) {
+	for _, args := range [][]string{{"stop", "--skip-drain", "api"}, {"stop", "-p", "web", "api"}} {
+		fs, runner, _, ctl := setup(t)
+		if err := fs.WriteFileString("/var/vcap/jobs/api/bin/drain", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := ctl.Run(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		for _, command := range runner.commands {
+			if strings.HasPrefix(command, "drain ") || command == "systemctl daemon-reload" {
+				t.Fatalf("%v unexpectedly ran drain/unmonitor: %#v", args, runner.commands)
+			}
+		}
+	}
+}
+
+func TestStartProcessClearsItsDrainDropIn(t *testing.T) {
+	fs, runner, _, ctl := setup(t)
+	dropIn := "/run/systemd/system/" + apiUnit + ".d/agent-drain.conf"
+	if err := fs.WriteFileString(dropIn, "[Service]\nRestart=no\n"); err != nil {
+		t.Fatal(err)
+	}
+	runner.on(showArgs+apiUnit, "Id="+apiUnit+"\nActiveState=active\nSubState=running\nJob=\nNRestarts=0\n")
+	if err := ctl.Run([]string{"start", "-p", "web", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if fs.FileExists(dropIn) || !runner.ran("systemctl daemon-reload") {
+		t.Fatalf("start did not clear and reload the drain drop-in: %#v", runner.commands)
 	}
 }
 

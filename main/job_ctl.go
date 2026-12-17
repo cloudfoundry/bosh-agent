@@ -14,6 +14,10 @@ import (
 )
 
 func runJobCtl(args []string) int {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		_, _ = fmt.Fprintln(os.Stdout, jobctl.Help)
+		return 0
+	}
 	logger := boshlog.NewWriterLogger(boshlog.LevelError, os.Stderr)
 	controller := jobctl.New(
 		boshsys.NewOsFileSystem(logger),
