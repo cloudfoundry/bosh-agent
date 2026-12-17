@@ -21,7 +21,7 @@ import (
 	boshdir "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
 )
 
-const Usage = "usage: bosh-job-ctl stop <job> | start [--force] <job>"
+const Usage = "usage: bosh-job-ctl stop [--process|-p <name>] <job> | start [--force] [--process|-p <name>] <job>"
 
 type CmdRunner interface {
 	RunCommand(string, ...string) (string, string, int, error)
@@ -41,21 +41,23 @@ func New(fs boshsys.FileSystem, runner CmdRunner, dirProvider boshdir.Provider, 
 
 // target is one job's supervised processes: systemd units, or Monit services.
 type target struct {
-	job       string
-	units     []string
-	services  []string
-	processes []string
+	job            string
+	units          []string
+	services       []string
+	processes      []string
+	processNames   []string
+	unitsByName    map[string]string
+	servicesByName map[string]string
 }
 
 func (c Controller) Run(args []string) error {
-	force := len(args) == 3 && args[0] == "start" && args[1] == "--force"
-	if force {
-		args = []string{args[0], args[2]}
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		return nil
 	}
-	if len(args) != 2 || args[0] != "stop" && args[0] != "start" || strings.HasPrefix(args[1], "-") {
+	command, job, process, force, err := parseArgs(args)
+	if err != nil {
 		return bosherr.Error(Usage)
 	}
-	command, job := args[0], args[1]
 	// A Director stop wins over unattended callers such as BBR unlock scripts;
 	// --force is the break-glass override for someone debugging on the VM.
 	if command == "start" && !force && jobsupervisor.DirectorStopped(c.fs, c.dirProvider) {
@@ -65,18 +67,65 @@ func (c Controller) Run(args []string) error {
 	if err != nil {
 		return err
 	}
-	if command == "stop" {
-		return c.stop(t)
+	if process != "" {
+		t, err = t.process(process)
+		if err != nil {
+			return err
+		}
 	}
-	return c.start(t)
+	if command == "stop" {
+		return c.stop(t, process != "")
+	}
+	return c.start(t, process != "")
 }
 
-func (c Controller) stop(t target) error {
-	if err := jobsupervisor.WriteLocalStop(c.fs, c.dirProvider, jobsupervisor.LocalStop{Job: t.job, Processes: t.processes}); err != nil {
+func parseArgs(args []string) (command, job, process string, force bool, err error) {
+	if len(args) == 0 || args[0] != "stop" && args[0] != "start" {
+		return "", "", "", false, bosherr.Error(Usage)
+	}
+	command = args[0]
+	processSet := false
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--force" && command == "start":
+			force = true
+		case arg == "--process" || arg == "-p":
+			i++
+			if i == len(args) || processSet || args[i] == "" {
+				return "", "", "", false, bosherr.Error(Usage)
+			}
+			process = args[i]
+			processSet = true
+		case strings.HasPrefix(arg, "--process=") || strings.HasPrefix(arg, "-p="):
+			if processSet || strings.SplitN(arg, "=", 2)[1] == "" {
+				return "", "", "", false, bosherr.Error(Usage)
+			}
+			process = strings.SplitN(arg, "=", 2)[1]
+			processSet = true
+		case strings.HasPrefix(arg, "-") || job != "":
+			return "", "", "", false, bosherr.Error(Usage)
+		default:
+			job = arg
+		}
+	}
+	if job == "" {
+		return "", "", "", false, bosherr.Error(Usage)
+	}
+	return command, job, process, force, nil
+}
+
+func (c Controller) stop(t target, processSelected bool) error {
+	if err := c.addLocalStopProcesses(t.job, t.processes); err != nil {
 		return err
 	}
 	if len(t.units) > 0 {
-		if _, _, _, err := c.runner.RunCommand("systemctl", append([]string{"stop"}, t.units...)...); err != nil {
+		args := []string{"stop"}
+		if processSelected {
+			args = append(args, "--job-mode=ignore-dependencies")
+		}
+		args = append(args, t.units...)
+		if _, _, _, err := c.runner.RunCommand("systemctl", args...); err != nil {
 			return bosherr.WrapErrorf(err, "Stopping job %s", t.job)
 		}
 		return nil
@@ -91,8 +140,36 @@ func (c Controller) stop(t target) error {
 	})
 }
 
-func (c Controller) start(t target) error {
-	if err := jobsupervisor.RemoveLocalStop(c.fs, c.dirProvider, t.job); err != nil {
+func (c Controller) addLocalStopProcesses(job string, processes []string) error {
+	stops, err := jobsupervisor.ReadLocalStops(c.fs, c.dirProvider)
+	if err != nil {
+		return err
+	}
+	for _, stop := range stops {
+		if stop.Job != job {
+			continue
+		}
+		seen := make(map[string]bool, len(stop.Processes))
+		for _, process := range stop.Processes {
+			seen[process] = true
+		}
+		for _, process := range processes {
+			if !seen[process] {
+				stop.Processes = append(stop.Processes, process)
+			}
+		}
+		sort.Strings(stop.Processes)
+		return jobsupervisor.WriteLocalStop(c.fs, c.dirProvider, stop)
+	}
+	return jobsupervisor.WriteLocalStop(c.fs, c.dirProvider, jobsupervisor.LocalStop{Job: job, Processes: processes})
+}
+
+func (c Controller) start(t target, partial bool) error {
+	if partial {
+		if err := c.removeLocalStopProcess(t.job, t.processes[0]); err != nil {
+			return err
+		}
+	} else if err := jobsupervisor.RemoveLocalStop(c.fs, c.dirProvider, t.job); err != nil {
 		return err
 	}
 	if len(t.units) > 0 {
@@ -119,6 +196,44 @@ func (c Controller) start(t target) error {
 			return false, bosherr.Errorf("%s", status)
 		}
 	})
+}
+
+func (t target) process(name string) (target, error) {
+	if unit, found := t.unitsByName[name]; found {
+		t.units = []string{unit}
+		t.processes = []string{t.job + "/" + name}
+		return t, nil
+	}
+	if service, found := t.servicesByName[name]; found {
+		t.services = []string{service}
+		t.processes = []string{service}
+		return t, nil
+	}
+	return target{}, bosherr.Errorf("Process %s is not part of job %s; available processes: %s", name, t.job, strings.Join(t.processNames, ", "))
+}
+
+func (c Controller) removeLocalStopProcess(job, process string) error {
+	stops, err := jobsupervisor.ReadLocalStops(c.fs, c.dirProvider)
+	if err != nil {
+		return err
+	}
+	for _, stop := range stops {
+		if stop.Job != job {
+			continue
+		}
+		remaining := stop.Processes[:0]
+		for _, stopped := range stop.Processes {
+			if stopped != process {
+				remaining = append(remaining, stopped)
+			}
+		}
+		if len(remaining) == 0 {
+			return jobsupervisor.RemoveLocalStop(c.fs, c.dirProvider, job)
+		}
+		stop.Processes = remaining
+		return jobsupervisor.WriteLocalStop(c.fs, c.dirProvider, stop)
+	}
+	return nil
 }
 
 var monitSummaryLine = regexp.MustCompile(`^\S+\s+'([^']+)'\s+(.*?)\s*$`)
@@ -177,7 +292,7 @@ func (c Controller) target(job string) (target, error) {
 	if supervisor == "none" {
 		return target{}, bosherr.Errorf("Job %s has no supervised processes (supervisor: none)", job)
 	}
-	t := target{job: job}
+	t := target{job: job, unitsByName: map[string]string{}, servicesByName: map[string]string{}}
 	// The inventory, not the spec, says whether systemd runs the job: on
 	// platforms without systemd support a bpm job falls back to Monit.
 	if c.fs.FileExists(jobsupervisor.SystemdInventoryPath(c.dirProvider)) {
@@ -193,6 +308,8 @@ func (c Controller) target(job string) (target, error) {
 			if identity.Job == job {
 				t.units = append(t.units, unit)
 				t.processes = append(t.processes, identity.Job+"/"+identity.Process)
+				t.processNames = append(t.processNames, identity.Process)
+				t.unitsByName[identity.Process] = unit
 			}
 		}
 	}
@@ -201,6 +318,10 @@ func (c Controller) target(job string) (target, error) {
 			return target{}, err
 		}
 		t.processes = append([]string(nil), t.services...)
+		for _, service := range t.services {
+			t.processNames = append(t.processNames, service)
+			t.servicesByName[service] = service
+		}
 	}
 	if len(t.units) == 0 && len(t.services) == 0 {
 		return target{}, bosherr.Errorf("Job %s has no supervised processes", job)
@@ -208,6 +329,7 @@ func (c Controller) target(job string) (target, error) {
 	sort.Strings(t.units)
 	sort.Strings(t.services)
 	sort.Strings(t.processes)
+	sort.Strings(t.processNames)
 	return t, nil
 }
 

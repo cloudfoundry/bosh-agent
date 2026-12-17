@@ -143,6 +143,71 @@ func TestStartSystemdJobClearsLocalStopAndWaitsForFirstTry(t *testing.T) {
 	}
 }
 
+func TestStopSystemdProcessRecordsAndStopsOnlyThatProcess(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	if err := ctl.Run([]string{"stop", "--process", "web", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	stops := localStops(t, fs, dirs)
+	if len(stops) != 1 || stops[0].Job != "api" || strings.Join(stops[0].Processes, ",") != "api/web" {
+		t.Fatalf("local stop record = %#v", stops)
+	}
+	if strings.Join(runner.commands, "\n") != "systemctl stop --job-mode=ignore-dependencies "+apiUnit {
+		t.Fatalf("stop ran %#v", runner.commands)
+	}
+}
+
+func TestStopSystemdCheckerDoesNotPropagateToItsTargets(t *testing.T) {
+	_, runner, _, ctl := setup(t)
+	if err := ctl.Run([]string{"stop", "-p", "chk", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(runner.commands, "\n") != "systemctl stop --job-mode=ignore-dependencies "+apiChk {
+		t.Fatalf("checker stop propagated or selected the wrong unit: %#v", runner.commands)
+	}
+}
+
+func TestStartSystemdProcessClearsOnlyThatProcessLocalStop(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	if err := jobsupervisor.WriteLocalStop(fs, dirs, jobsupervisor.LocalStop{Job: "api", Processes: []string{"api/chk", "api/web"}}); err != nil {
+		t.Fatal(err)
+	}
+	runner.on(showArgs+apiUnit, "Id="+apiUnit+"\nActiveState=active\nSubState=running\nJob=\nNRestarts=0\n")
+	if err := ctl.Run([]string{"start", "-p", "web", "api"}); err != nil {
+		t.Fatal(err)
+	}
+	stops := localStops(t, fs, dirs)
+	if len(stops) != 1 || strings.Join(stops[0].Processes, ",") != "api/chk" {
+		t.Fatalf("local stop record = %#v", stops)
+	}
+	if !runner.ran("systemctl start --no-block " + apiUnit) {
+		t.Fatalf("start ran %#v", runner.commands)
+	}
+}
+
+func TestProcessSelectionErrorListsJobProcesses(t *testing.T) {
+	_, _, _, ctl := setup(t)
+	err := ctl.Run([]string{"stop", "-p", "missing", "api"})
+	if err == nil || !strings.Contains(err.Error(), "chk") || !strings.Contains(err.Error(), "web") {
+		t.Fatalf("want available process names, got %v", err)
+	}
+}
+
+func TestStopMonitProcessRecordsAndStopsOnlyThatService(t *testing.T) {
+	fs, runner, dirs, ctl := setup(t)
+	runner.on(monit+" summary", "Process 'postgres' not monitored\n")
+	if err := ctl.Run([]string{"stop", "db", "-p", "postgres"}); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.ran(monit+" stop postgres") || runner.ran(monit+" stop pg-backup") || runner.ran(monit+" stop pg-conf") {
+		t.Fatalf("stop ran %#v", runner.commands)
+	}
+	stops := localStops(t, fs, dirs)
+	if len(stops) != 1 || strings.Join(stops[0].Processes, ",") != "postgres" {
+		t.Fatalf("local stop record = %#v", stops)
+	}
+}
+
 func TestStartSystemdJobFailsWhenAUnitFailsItsFirstTry(t *testing.T) {
 	_, runner, _, ctl := setup(t)
 	runner.on(showArgs+apiChk+" "+apiUnit,
