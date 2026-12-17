@@ -99,6 +99,9 @@ func init() { //nolint:gochecknoinits
 		})
 
 		It("enables systemd job selection only on Resolute", func() {
+			if runtime.GOOS == "windows" {
+				Skip("systemd job selection is Linux-only")
+			}
 			Expect(fileSystem.WriteFileString("/etc/os-release", "ID=ubuntu\nVERSION_CODENAME=resolute\n")).To(Succeed())
 			resoluteProvider := NewProvider(platform, client, logger, dirProvider, handler)
 			actual, err := resoluteProvider.Get("monit")

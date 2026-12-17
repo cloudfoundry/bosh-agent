@@ -104,6 +104,13 @@ func setup(t *testing.T) (*fakesys.FakeFileSystem, *scriptedRunner, boshdir.Prov
 	return fs, runner, dirs, jobctl.New(fs, runner, dirs, time.Millisecond, time.Second)
 }
 
+func skipLinuxOnly(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("bosh-job-ctl is Linux-only")
+	}
+}
+
 func localStops(t *testing.T, fs *fakesys.FakeFileSystem, dirs boshdir.Provider) []jobsupervisor.LocalStop {
 	t.Helper()
 	stops, err := jobsupervisor.ReadLocalStops(fs, dirs)
@@ -114,6 +121,7 @@ func localStops(t *testing.T, fs *fakesys.FakeFileSystem, dirs boshdir.Provider)
 }
 
 func TestStopSystemdJobRecordsLocalStopAndStopsOnlyItsUnits(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, dirs, ctl := setup(t)
 	if err := ctl.Run([]string{"stop", "api"}); err != nil {
 		t.Fatal(err)
@@ -128,6 +136,7 @@ func TestStopSystemdJobRecordsLocalStopAndStopsOnlyItsUnits(t *testing.T) {
 }
 
 func TestStartSystemdJobClearsLocalStopAndWaitsForFirstTry(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, dirs, ctl := setup(t)
 	if err := jobsupervisor.WriteLocalStop(fs, dirs, jobsupervisor.LocalStop{Job: "api", Processes: []string{"api/web"}}); err != nil {
 		t.Fatal(err)
@@ -154,6 +163,7 @@ func TestStartSystemdJobClearsLocalStopAndWaitsForFirstTry(t *testing.T) {
 }
 
 func TestStopSystemdProcessRecordsAndStopsOnlyThatProcess(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, dirs, ctl := setup(t)
 	if err := ctl.Run([]string{"stop", "--process", "web", "api"}); err != nil {
 		t.Fatal(err)
@@ -168,6 +178,7 @@ func TestStopSystemdProcessRecordsAndStopsOnlyThatProcess(t *testing.T) {
 }
 
 func TestStopSystemdCheckerDoesNotPropagateToItsTargets(t *testing.T) {
+	skipLinuxOnly(t)
 	_, runner, _, ctl := setup(t)
 	if err := ctl.Run([]string{"stop", "-p", "chk", "api"}); err != nil {
 		t.Fatal(err)
@@ -178,6 +189,7 @@ func TestStopSystemdCheckerDoesNotPropagateToItsTargets(t *testing.T) {
 }
 
 func TestStartSystemdProcessClearsOnlyThatProcessLocalStop(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, dirs, ctl := setup(t)
 	if err := jobsupervisor.WriteLocalStop(fs, dirs, jobsupervisor.LocalStop{Job: "api", Processes: []string{"api/chk", "api/web"}}); err != nil {
 		t.Fatal(err)
@@ -204,6 +216,7 @@ func TestProcessSelectionErrorListsJobProcesses(t *testing.T) {
 }
 
 func TestStopMonitProcessRecordsAndStopsOnlyThatService(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, dirs, ctl := setup(t)
 	runner.on(monit+" summary", "Process 'postgres' not monitored\n")
 	if err := ctl.Run([]string{"stop", "db", "-p", "postgres"}); err != nil {
@@ -226,6 +239,7 @@ func drainCommand(job, change string) string {
 }
 
 func TestStopSystemdJobRunsShutdownDrainBeforeStoppingAndClearsDropIns(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, dirs, ctl := setup(t)
 	if err := fs.WriteFileString("/var/vcap/jobs/api/bin/drain", ""); err != nil {
 		t.Fatal(err)
@@ -248,6 +262,7 @@ func TestStopSystemdJobRunsShutdownDrainBeforeStoppingAndClearsDropIns(t *testin
 }
 
 func TestShutdownDrainUsesStatusPollingForNegativeOutput(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, _, ctl := setup(t)
 	if err := fs.WriteFileString("/var/vcap/jobs/api/bin/drain", ""); err != nil {
 		t.Fatal(err)
@@ -266,6 +281,7 @@ func TestShutdownDrainUsesStatusPollingForNegativeOutput(t *testing.T) {
 }
 
 func TestStopMonitJobUnmonitorsBeforeShutdownDrain(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, _, ctl := setup(t)
 	if err := fs.WriteFileString("/var/vcap/jobs/db/bin/drain", ""); err != nil {
 		t.Fatal(err)
@@ -282,6 +298,7 @@ func TestStopMonitJobUnmonitorsBeforeShutdownDrain(t *testing.T) {
 }
 
 func TestFailedShutdownDrainLeavesJobRunningAndClearsDrainState(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, dirs, ctl := setup(t)
 	if err := fs.WriteFileString("/var/vcap/jobs/api/bin/drain", ""); err != nil {
 		t.Fatal(err)
@@ -305,6 +322,7 @@ func TestFailedShutdownDrainLeavesJobRunningAndClearsDrainState(t *testing.T) {
 }
 
 func TestSkipDrainAndProcessStopDoNotRunDrain(t *testing.T) {
+	skipLinuxOnly(t)
 	for _, args := range [][]string{{"stop", "--skip-drain", "api"}, {"stop", "-p", "web", "api"}} {
 		fs, runner, _, ctl := setup(t)
 		if err := fs.WriteFileString("/var/vcap/jobs/api/bin/drain", ""); err != nil {
@@ -322,6 +340,7 @@ func TestSkipDrainAndProcessStopDoNotRunDrain(t *testing.T) {
 }
 
 func TestStartProcessClearsItsDrainDropIn(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, _, ctl := setup(t)
 	dropIn := "/run/systemd/system/" + apiUnit + ".d/agent-drain.conf"
 	if err := fs.WriteFileString(dropIn, "[Service]\nRestart=no\n"); err != nil {
@@ -337,6 +356,7 @@ func TestStartProcessClearsItsDrainDropIn(t *testing.T) {
 }
 
 func TestStartSystemdJobFailsWhenAUnitFailsItsFirstTry(t *testing.T) {
+	skipLinuxOnly(t)
 	_, runner, _, ctl := setup(t)
 	runner.on(showArgs+apiChk+" "+apiUnit,
 		"Id="+apiChk+"\nActiveState=active\nSubState=running\nJob=\nNRestarts=0\n\nId="+apiUnit+"\nActiveState=activating\nSubState=auto-restart\nJob=\nNRestarts=0\n")
@@ -347,6 +367,7 @@ func TestStartSystemdJobFailsWhenAUnitFailsItsFirstTry(t *testing.T) {
 }
 
 func TestStartFailsWhenTheDirectorStoppedTheInstance(t *testing.T) {
+	skipLinuxOnly(t)
 	for _, marker := range []string{"/var/vcap/data/bosh-agent/systemd-stopped", "/var/vcap/monit/stopped"} {
 		fs, runner, dirs, ctl := setup(t)
 		if err := fs.WriteFileString(marker, ""); err != nil {
@@ -368,6 +389,7 @@ func TestStartFailsWhenTheDirectorStoppedTheInstance(t *testing.T) {
 }
 
 func TestForceStartOverridesADirectorStop(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, _, ctl := setup(t)
 	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-stopped", ""); err != nil {
 		t.Fatal(err)
@@ -387,6 +409,7 @@ func TestForceStartOverridesADirectorStop(t *testing.T) {
 }
 
 func TestStopOnADirectorStoppedInstanceStillStops(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, _, ctl := setup(t)
 	if err := fs.WriteFileString("/var/vcap/data/bosh-agent/systemd-stopped", ""); err != nil {
 		t.Fatal(err)
@@ -400,6 +423,7 @@ func TestStopOnADirectorStoppedInstanceStillStops(t *testing.T) {
 }
 
 func TestStopMonitJobStopsItsServicesAndWaitsForMonitSummary(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, dirs, ctl := setup(t)
 	runner.on(monit+" summary",
 		"The Monit daemon 5.2.5 uptime: 3m\n\nProcess 'postgres'                  running\nProcess 'pg-backup'                 not monitored - stop pending\nFile 'pg-conf'                      accessible\nProcess 'other'                     running\n",
@@ -426,6 +450,7 @@ func TestStopMonitJobStopsItsServicesAndWaitsForMonitSummary(t *testing.T) {
 }
 
 func TestStartMonitJobWaitsUntilRunningAndReportsFailures(t *testing.T) {
+	skipLinuxOnly(t)
 	fs, runner, dirs, ctl := setup(t)
 	if err := jobsupervisor.WriteLocalStop(fs, dirs, jobsupervisor.LocalStop{Job: "db"}); err != nil {
 		t.Fatal(err)
@@ -468,6 +493,7 @@ func TestRejectsUnknownJobsUnsupervisedJobsAndBadUsage(t *testing.T) {
 }
 
 func TestSystemdStopFailureIsReported(t *testing.T) {
+	skipLinuxOnly(t)
 	_, runner, _, ctl := setup(t)
 	runner.errs["systemctl stop "+apiChk+" "+apiUnit] = errors.New("boom")
 	if err := ctl.Run([]string{"stop", "api"}); err == nil || !strings.Contains(err.Error(), "boom") {

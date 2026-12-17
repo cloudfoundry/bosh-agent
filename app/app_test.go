@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -138,6 +139,9 @@ func init() { //nolint:funlen,gochecknoinits
 		})
 
 		It("links bosh-job-ctl to the installed agent binary so scripts can call it", func() {
+			if runtime.GOOS == "windows" {
+				Skip("bosh-job-ctl is Linux-only")
+			}
 			agentBinary := filepath.Join(baseDir, "bosh", "bin", "bosh-agent")
 			Expect(os.MkdirAll(filepath.Dir(agentBinary), 0755)).To(Succeed())
 			Expect(os.WriteFile(agentBinary, []byte{}, 0755)).To(Succeed()) //nolint:gosec
