@@ -61,7 +61,8 @@ if [[ -d "${CONCOURSE_ROOT}/bpm-bin" ]]; then
   ${ssh_command} "sudo mkdir -p /usr/bin /var/vcap/packages/bpm/bin"
   copy_to_remote_host "${CONCOURSE_ROOT}/bpm-bin/bpm" /usr/bin/bpm
   copy_to_remote_host "${CONCOURSE_ROOT}/bpm-bin/runc" /var/vcap/packages/bpm/bin/runc
-  ${ssh_command} "sudo chmod 755 /usr/bin/bpm /var/vcap/packages/bpm/bin/runc"
+  copy_to_remote_host "${CONCOURSE_ROOT}/bpm-bin/tini" /var/vcap/packages/bpm/bin/tini
+  ${ssh_command} "sudo chmod 755 /usr/bin/bpm /var/vcap/packages/bpm/bin/runc /var/vcap/packages/bpm/bin/tini"
 fi
 
 pushd "${bosh_agent_dir}"
