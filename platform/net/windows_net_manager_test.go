@@ -23,6 +23,11 @@ import (
 	"github.com/cloudfoundry/bosh-agent/v2/platform/net/netfakes"
 )
 
+type firewallCall struct {
+	mbus      []string
+	dnsLocked bool
+}
+
 var _ = Describe("WindowsNetManager", func() {
 	var (
 		clock                         *fakeclock.FakeClock
@@ -33,6 +38,8 @@ var _ = Describe("WindowsNetManager", func() {
 		dirProvider                   boshdirs.Provider
 		tmpDir                        string
 		fakeMACAddressDetector        *netfakes.FakeMACAddressDetector
+		firewallCalls                 []firewallCall
+		firewallResults               []error
 	)
 
 	stubInterfaces := func(physicalInterfaces map[string]boshsettings.Network) {
@@ -59,6 +66,18 @@ var _ = Describe("WindowsNetManager", func() {
 		err = fs.MkdirAll(filepath.Join(dirProvider.BoshDir()), 0755) //nolint:gocritic
 		Expect(err).ToNot(HaveOccurred())
 
+		firewallCalls = nil
+		firewallResults = nil
+		recordFirewall := func(mbus []string) error {
+			firewallCalls = append(firewallCalls, firewallCall{mbus: mbus, dnsLocked: LockFileExistsForDNS(fs, dirProvider)})
+			if len(firewallResults) == 0 {
+				return nil
+			}
+			result := firewallResults[0]
+			firewallResults = firewallResults[1:]
+			return result
+		}
+
 		netManager = NewWindowsNetManager(
 			runner,
 			interfaceConfigurationCreator,
@@ -67,6 +86,7 @@ var _ = Describe("WindowsNetManager", func() {
 			clock,
 			fs,
 			dirProvider,
+			recordFirewall,
 		)
 	})
 
@@ -172,27 +192,18 @@ var _ = Describe("WindowsNetManager", func() {
 
 		It("sets up the firewall after DNS on first boot and again on restart", func() {
 			urls := []string{"nats://nats.example.test:4222", "nats://192.0.2.1:4222"}
-			calls := 0
-			netManager = WithWindowsFirewall(netManager, func(mbus []string) error {
-				calls++
-				Expect(mbus).To(Equal(urls))
-				Expect(LockFileExistsForDNS(fs, dirProvider)).To(BeTrue())
-				return nil
-			})
 
 			for boot := 1; boot <= 2; boot++ {
 				go clock.WaitForWatcherAndIncrement(5 * time.Second)
 				Expect(netManager.SetupNetworking(boshsettings.Networks{"net1": network}, urls, nil)).To(Succeed())
-				Expect(calls).To(Equal(boot))
+				Expect(firewallCalls).To(HaveLen(boot))
 			}
+			Expect(firewallCalls).To(HaveEach(firewallCall{mbus: urls, dnsLocked: true}))
 		})
 
-		It("returns firewall errors and retries firewall setup on the next start", func() {
+		It("returns a firewall error and succeeds on the next start with the DNS lock file present", func() {
 			urls := []string{"nats://nats.example.test:4222"}
-			firewallErr := errors.New("lookup failed")
-			netManager = WithWindowsFirewall(netManager, func([]string) error {
-				return firewallErr
-			})
+			firewallResults = []error{errors.New("lookup failed")}
 			start := func() error {
 				go clock.WaitForWatcherAndIncrement(5 * time.Second)
 				return netManager.SetupNetworking(boshsettings.Networks{"net1": network}, urls, nil)
@@ -200,7 +211,8 @@ var _ = Describe("WindowsNetManager", func() {
 
 			Expect(start()).To(MatchError("Setting up Nats Firewall: lookup failed"))
 			Expect(LockFileExistsForDNS(fs, dirProvider)).To(BeTrue())
-			Expect(start()).To(MatchError("Setting up Nats Firewall: lookup failed"))
+			Expect(start()).To(Succeed())
+			Expect(firewallCalls).To(Equal([]firewallCall{{mbus: urls, dnsLocked: true}, {mbus: urls, dnsLocked: true}}))
 		})
 
 		Context("when the lock file exists", func() {
@@ -365,16 +377,10 @@ var _ = Describe("WindowsNetManager", func() {
 				}, " "),
 				fakesys.FakeCmdResult{Error: errors.New("fake-err")},
 			)
-			firewallCalled := false
-			netManager = WithWindowsFirewall(netManager, func([]string) error {
-				firewallCalled = true
-				return nil
-			})
-
 			go clock.WaitForWatcherAndIncrement(5 * time.Second)
 			err := netManager.SetupNetworking(boshsettings.Networks{"static-1": network}, []string{"nats://nats.example.test:4222"}, nil)
 			Expect(err).To(MatchError("Setting DNS servers: fake-err"))
-			Expect(firewallCalled).To(BeFalse())
+			Expect(firewallCalls).To(BeEmpty())
 			Expect(LockFileExistsForDNS(fs, dirProvider)).To(BeFalse())
 		})
 

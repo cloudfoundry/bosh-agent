@@ -36,9 +36,10 @@ func NewWindowsNetManager(
 	clock clock.Clock,
 	fs boshsys.FileSystem,
 	dirProvider boshdirs.Provider,
+	configureFirewall func([]string) error,
 ) Manager {
 	return WindowsNetManager{
-		configureFirewall:             SetupNatsFirewall,
+		configureFirewall:             configureFirewall,
 		runner:                        runner,
 		interfaceConfigurationCreator: interfaceConfigurationCreator,
 		macAddressDetector:            macAddressDetector,
