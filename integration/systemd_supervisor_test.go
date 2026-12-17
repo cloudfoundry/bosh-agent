@@ -27,6 +27,8 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 			Skip("set BOSH_SYSTEMD_INTEGRATION=1 on a VM with systemd 259 and BPM --systemd")
 		}
 		Expect(testEnvironment.GetServiceManager()).To(Equal(integration.SERVICE_MANAGER_SYSTEMD))
+		_, err := testEnvironment.RunCommand("sudo rm -f /var/vcap/bosh/spec.json")
+		Expect(err).NotTo(HaveOccurred())
 		output, err := testEnvironment.RunCommand("bpm run --help 2>&1")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(output).To(ContainSubstring("--systemd"))
