@@ -17,7 +17,7 @@ import (
 // systemdAlertPoll matches Monit's 10s cycle on stemcells.
 const systemdAlertPoll = 10 * time.Second
 
-// Failure alerts for systemd jobs (Q8: polling).
+// Failure alerts for systemd jobs (by polling).
 //
 // Every poll runs one batched `systemctl show` over the configured units and
 // compares each unit with the previous poll. Alerts are MonitAlerts with the

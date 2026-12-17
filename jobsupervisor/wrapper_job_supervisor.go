@@ -132,7 +132,7 @@ func (w *wrapperJobSupervisor) Unmonitor() error {
 // running. First match wins:
 //
 //	desired / observed                                   status
-//	reboot sequence (Q6) in flight                       starting
+//	reboot sequence in flight                            starting
 //	reboot sequence failed, no Director stop             failing
 //	no jobs configured since agent start                 unknown  (composite)
 //	supervisor query failed                              unknown  (Monit) / failing (systemd, composite)
@@ -258,7 +258,7 @@ type failureMonitor interface {
 }
 
 // MonitorJobFailures holds systemd failure alerts while the reboot sequence
-// (Q6) starts the jobs: it is a planned start, and its failures are reported
+// starts the jobs: it is a planned start, and its failures are reported
 // through the instance status.
 func (w *wrapperJobSupervisor) MonitorJobFailures(handler JobFailureHandler) error {
 	if monitor, ok := w.delegate.(failureMonitor); ok {
