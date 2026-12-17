@@ -106,11 +106,12 @@ Type=notify
 NotifyAccess=main
 TimeoutStartSec=%s
 KillMode=mixed
+ExecStartPre=-%s stop %s -p %s
 ExecStart=%s run --systemd %s -p %s
 ExecStopPost=%s stop %s -p %s
 TimeoutStopSec=20s
 Restart=always
 RestartSec=10s
 StartLimitIntervalSec=0
-`, jobName, process.Name, unitName, after.String(), partOf.String(), timeout, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg), nil
+`, jobName, process.Name, unitName, after.String(), partOf.String(), timeout, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg, bpmArg, jobArg, processArg), nil
 }

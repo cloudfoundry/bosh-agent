@@ -18,6 +18,7 @@ func TestGenerateSystemdUnit(t *testing.T) {
 	}
 	for _, expected := range []string{
 		"Type=notify", "NotifyAccess=main", "TimeoutStartSec=5m", "KillMode=mixed",
+		`ExecStartPre=-"/var/vcap/jobs/bpm/bin/bpm" stop "api-job" -p "worker"`,
 		`ExecStart="/var/vcap/jobs/bpm/bin/bpm" run --systemd "api-job" -p "worker"`,
 		`ExecStopPost="/var/vcap/jobs/bpm/bin/bpm" stop "api-job" -p "worker"`,
 		"TimeoutStopSec=20s", "Restart=always", "RestartSec=10s", "StartLimitIntervalSec=0",
