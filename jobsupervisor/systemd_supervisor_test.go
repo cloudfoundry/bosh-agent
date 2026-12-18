@@ -512,7 +512,7 @@ func TestSystemdSupervisorProcessQueryDoesNotConsumeRestartFailure(t *testing.T)
 		t.Fatal(err)
 	}
 	unit := systemdUnitName("api", "web")
-	command := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts " + unit
+	command := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts -p MainPID " + unit
 	for _, count := range []string{"0", "1", "1"} {
 		runner.AddCmdResult(command, fakesys.FakeCmdResult{Stdout: "Id=" + unit + "\nActiveState=active\nSubState=running\nJob=\nNRestarts=" + count + "\n"})
 	}
