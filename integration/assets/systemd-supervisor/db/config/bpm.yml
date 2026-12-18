@@ -3,5 +3,8 @@ processes:
   executable: /var/vcap/jobs/db/bin/proc
   args: [db, db]
   ephemeral_disk: true
+  additional_volumes:
+  - path: /var/vcap/data/systemd-supervisor
+    writable: true
   env: {READY_AFTER: "5"}
   ready_check: {executable: /var/vcap/jobs/db/bin/ready, args: [db, db]}
