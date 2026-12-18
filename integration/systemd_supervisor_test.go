@@ -52,7 +52,7 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 			output, err := testEnvironment.RunCommand("sudo systemctl status bosh-jobs.target bosh-job-db.db.service bosh-job-web.server.service bosh-job-web.worker.service bosh-job-web.stubborn.service --no-pager --full || true; sudo journalctl -u bosh-job-db.db.service -u bosh-job-web.server.service -u bosh-job-web.worker.service -u bosh-job-web.stubborn.service -n 40 --no-pager || true")
 			Expect(err).NotTo(HaveOccurred())
 			GinkgoWriter.Printf("systemd job units after failed spec:\n%s", output)
-			output, err = testEnvironment.RunCommand("sudo stat -c '%A %U:%G %n' /var/vcap/data /var/vcap/data/db /var/vcap/data/web /var/vcap/data/systemd-supervisor 2>&1 || true; sudo find /var/vcap/sys/log/db /var/vcap/sys/log/web -maxdepth 1 -type f -print -exec tail -n 40 {} \\; 2>&1 || true; sudo tail -n 120 /var/vcap/bosh/log/current 2>&1 || true; sudo journalctl -u bosh-agent.service -n 100 --no-pager || true")
+			output, err = testEnvironment.RunCommand("sudo stat -c '%A %U:%G %n' /var/vcap/data /var/vcap/data/db /var/vcap/data/web /var/vcap/data/systemd-supervisor 2>&1 || true; sudo cat /var/vcap/data/systemd-supervisor/events.log 2>&1 || true; sudo find /var/vcap/sys/log/db /var/vcap/sys/log/web -maxdepth 1 -type f -print -exec tail -n 40 {} \\; 2>&1 || true; sudo tail -n 120 /var/vcap/bosh/log/current 2>&1 || true; sudo journalctl -u bosh-agent.service -n 100 --no-pager || true")
 			Expect(err).NotTo(HaveOccurred())
 			GinkgoWriter.Printf("systemd fixture filesystem and logs after failed spec:\n%s", output)
 		}
@@ -209,7 +209,7 @@ func applySystemdJobs(jobNames ...string) {
 		Job:               applyspec.Job{Name: "systemd-integration", Templates: templates},
 		RenderedTemplatesArchive: applyspec.RenderedTemplatesArchiveSpec{
 			BlobstoreID: "systemd-templates",
-			SHA1:        "cb667dbfb7ca9531f27b24eee097a28fd3cfface",
+			SHA1:        "180fed7b9567ff02d91a4540df7b41b65549f33f",
 		},
 	})
 	Expect(err).NotTo(HaveOccurred())

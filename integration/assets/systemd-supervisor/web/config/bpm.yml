@@ -7,6 +7,12 @@ processes:
   - path: /var/vcap/data/systemd-supervisor
     writable: true
     shared: true
+  - path: /var/vcap/data/db
+    writable: false
+    shared: true
+  - path: /var/vcap/data/web
+    writable: true
+    shared: true
   env: {READY_AFTER: "8"}
   ready_check: {executable: /var/vcap/jobs/web/bin/ready, args: [web, server]}
   ready_timeout: 60s
@@ -17,11 +23,23 @@ processes:
   - path: /var/vcap/data/systemd-supervisor
     writable: true
     shared: true
+  - path: /var/vcap/data/db
+    writable: false
+    shared: true
+  - path: /var/vcap/data/web
+    writable: true
+    shared: true
 - name: stubborn
   executable: /var/vcap/jobs/web/bin/proc
   args: [web, stubborn]
   additional_volumes:
   - path: /var/vcap/data/systemd-supervisor
+    writable: true
+    shared: true
+  - path: /var/vcap/data/db
+    writable: false
+    shared: true
+  - path: /var/vcap/data/web
     writable: true
     shared: true
   env: {IGNORE_TERM: "1"}

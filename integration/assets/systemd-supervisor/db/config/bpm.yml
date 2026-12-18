@@ -4,6 +4,9 @@ processes:
   args: [db, db]
   ephemeral_disk: true
   additional_volumes:
+  - path: /var/vcap/data/db
+    writable: true
+    shared: true
   - path: /var/vcap/data/systemd-supervisor
     writable: true
     shared: true
