@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,7 +11,9 @@ import (
 )
 
 func TestJobCtlBaseDirectoryUsesInstalledLinkAndDefaults(t *testing.T) {
-	if got, want := jobCtlBaseDirectory("/opt/bosh-vm/bosh/bin/bosh-job-ctl"), "/opt/bosh-vm"; got != want {
+	root := t.TempDir()
+	installedLink := filepath.Join(root, "bosh-vm", "bosh", "bin", "bosh-job-ctl")
+	if got, want := jobCtlBaseDirectory(installedLink), filepath.Join(root, "bosh-vm"); got != want {
 		t.Fatalf("installed base directory = %q, want %q", got, want)
 	}
 	if got := jobCtlBaseDirectory("bosh-agent"); got != app.DefaultBaseDirectory {
