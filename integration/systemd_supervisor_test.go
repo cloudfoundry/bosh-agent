@@ -96,12 +96,12 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 		Expect(output).To(Equal("activating\n"))
 
 		Eventually(func() string {
-			output, err := remoteCommand("test -f /var/vcap/data/web/server.ready && echo ready")
+			output, err := remoteCommand("systemctl show bosh-job-web.server.service -p ActiveState --value")
 			if err != nil {
 				return ""
 			}
 			return output
-		}, time.Minute, time.Second).Should(ContainSubstring("ready"))
+		}, time.Minute, time.Second).Should(Equal("active\n"))
 		if !startFinished {
 			startErr = <-startResult
 		}
