@@ -4,6 +4,7 @@ package logstarprovider
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -23,6 +24,7 @@ type snapshotCopier struct {
 	fs       *fakesys.FakeFileSystem
 	paths    []string
 	snapshot map[string]string
+	modes    map[string]os.FileMode
 }
 
 func (c *snapshotCopier) FilteredMultiCopyToTemp(dirs []boshcmd.DirToCopy, filters []string) (string, error) {
@@ -31,8 +33,12 @@ func (c *snapshotCopier) FilteredMultiCopyToTemp(dirs []boshcmd.DirToCopy, filte
 			continue
 		}
 		for _, path := range c.paths {
-			if contents, err := c.fs.ReadFileString(filepath.Join(dir.Dir, path)); err == nil {
+			fullPath := filepath.Join(dir.Dir, path)
+			if contents, err := c.fs.ReadFileString(fullPath); err == nil {
 				c.snapshot[path] = contents
+			}
+			if info, err := c.fs.Stat(fullPath); err == nil {
+				c.modes[path] = info.Mode().Perm()
 			}
 		}
 	}
@@ -72,7 +78,7 @@ var _ = Describe("systemd job diagnostics", func() {
 			return matches, nil
 		}
 		runner = fakesys.NewFakeCmdRunner()
-		copier = &snapshotCopier{FakeCopier: fakecmd.NewFakeCopier(), fs: fs, snapshot: map[string]string{}, paths: []string{
+		copier = &snapshotCopier{FakeCopier: fakecmd.NewFakeCopier(), fs: fs, snapshot: map[string]string{}, modes: map[string]os.FileMode{}, paths: []string{
 			"journal.log", "show.txt", "status.txt",
 			"units/bosh-job-api.web.service", "units/bosh-job-api.web.service.d/agent-drain.conf", "units/bosh-jobs.target",
 			"state/systemd-units.json", "state/systemd-units-loaded.json", "state/systemd-stopped",
@@ -122,6 +128,17 @@ var _ = Describe("systemd job diagnostics", func() {
 				"run/local-stops/api.json":                          `{"job":"api"}`,
 				"run/reboot-hooks-failed":                           "pre-start failed",
 			}))
+			for path := range copier.snapshot {
+				Expect(copier.modes[path]).To(Equal(os.FileMode(0600)), path)
+			}
+			Expect(fs.FileExists("/tmp/systemd-diagnostics")).To(BeFalse())
+		})
+
+		It("returns a chmod error before copying diagnostics", func() {
+			fs.ChmodErr = errors.New("chmod failed")
+			_, err := provider.Get("agent", []string{})
+			Expect(err).To(MatchError(ContainSubstring("chmod failed")))
+			Expect(copier.FilteredMultiCopyToTempDirs).To(BeEmpty())
 			Expect(fs.FileExists("/tmp/systemd-diagnostics")).To(BeFalse())
 		})
 

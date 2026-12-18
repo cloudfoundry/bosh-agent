@@ -243,3 +243,20 @@ func TestWrapperSuppressesSystemdFailureAlertsDuringTheRebootSequence(t *testing
 		t.Fatal("alerts still suppressed after the reboot sequence")
 	}
 }
+
+func TestWrapperSuppressesFailurePollAfterRebootSequenceFinishesBetweenPolls(t *testing.T) {
+	delegate := &suppressibleMonitor{FakeJobSupervisor: fakes.NewFakeJobSupervisor(), planned: make(chan func() bool, 1)}
+	wrapper := jobsupervisor.NewWrapperJobSupervisor(delegate, fakesys.NewFakeFileSystem(), boshdir.NewProvider("/var/vcap"), boshlog.NewLogger(boshlog.LevelNone))
+	if err := wrapper.MonitorJobFailures(func(boshalert.MonitAlert) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	planned := <-delegate.planned
+	done := wrapper.(rebootStarter).StartRebootHooks(func(string) error { return nil })
+	<-done
+	if !planned() {
+		t.Fatal("the first poll after a completed reboot sequence was not suppressed")
+	}
+	if planned() {
+		t.Fatal("the completed reboot sequence suppressed more than one poll")
+	}
+}

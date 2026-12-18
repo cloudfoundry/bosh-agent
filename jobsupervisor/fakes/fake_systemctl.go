@@ -35,6 +35,8 @@ type FakeSystemctl struct {
 	OnStart func(unit string) UnitState
 	// BeforeCommand runs before each command is applied.
 	BeforeCommand func(command string)
+	// AfterCommand runs after each command has produced its result.
+	AfterCommand func(command string)
 	// Fail makes commands starting with a key fail without effect.
 	Fail map[string]error
 }
@@ -114,6 +116,11 @@ func (f *FakeSystemctl) expand(names []string) []string {
 
 func (f *FakeSystemctl) RunCommand(name string, args ...string) (string, string, int, error) {
 	command := strings.Join(append([]string{name}, args...), " ")
+	defer func() {
+		if f.AfterCommand != nil {
+			f.AfterCommand(command)
+		}
+	}()
 	if f.BeforeCommand != nil {
 		f.BeforeCommand(command)
 	}

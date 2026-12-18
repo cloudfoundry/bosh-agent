@@ -5,7 +5,9 @@ package jobsupervisor_test
 import (
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 	fakesys "github.com/cloudfoundry/bosh-utils/system/fakes"
@@ -14,6 +16,23 @@ import (
 	"github.com/cloudfoundry/bosh-agent/v2/jobsupervisor/fakes"
 	boshdir "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
 )
+
+type uptimeGateFileSystem struct {
+	*fakesys.FakeFileSystem
+	armed   atomic.Bool
+	reads   atomic.Int32
+	read    chan struct{}
+	release chan struct{}
+}
+
+func (fs *uptimeGateFileSystem) ReadFileString(path string) (string, error) {
+	contents, err := fs.FakeFileSystem.ReadFileString(path)
+	if path == "/proc/uptime" && fs.armed.Load() && fs.reads.Add(1) == 1 {
+		close(fs.read)
+		<-fs.release
+	}
+	return contents, err
+}
 
 // fakeProc is a /proc and /sys/fs/cgroup tree in a fake filesystem, with
 // Glob answered from the files written.
@@ -187,4 +206,92 @@ func TestSystemdProcessesResetCPUSampleWhenTheWorkloadRestarts(t *testing.T) {
 	if len(processes) != 1 || processes[0].CPU.Total != 0 || processes[0].Uptime.Secs != 20 {
 		t.Fatalf("restarted workload = %#v", processes)
 	}
+}
+
+func TestSystemdProcessesSerializeUptimeAndCPUSamples(t *testing.T) {
+	baseFS := fakesys.NewFakeFileSystem()
+	fs := &uptimeGateFileSystem{FakeFileSystem: baseFS, read: make(chan struct{}), release: make(chan struct{})}
+	systemctl := fakes.NewFakeSystemctl(baseFS)
+	proc := newFakeProc(t, baseFS)
+	if err := baseFS.WriteFileString("/var/vcap/jobs/api/config/bpm.yml", "processes:\n- name: web\n"); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := jobsupervisor.NewSystemdJobSupervisor(fs, systemctl, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	jobsupervisor.SetSystemdCPUCount(supervisor, 1)
+	if err := supervisor.(interface {
+		ConfigureBPMJob(string, int, string, []string) error
+	}).ConfigureBPMJob("api", 0, "/var/vcap/jobs/api/config/bpm.yml", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	unit := "bosh-job-api.web.service"
+	systemctl.Set(unit, fakes.UnitState{ActiveState: "active", SubState: "running", MainPID: 100})
+	proc.process("100", "/system.slice/"+unit, "100", "200")
+	proc.process("200", "/system.slice/workload.scope", "200")
+	proc.write("/sys/fs/cgroup/system.slice/workload.scope/memory.stat", "anon 4096\n")
+	proc.write("/sys/fs/cgroup/system.slice/workload.scope/cpu.stat", "usage_usec 0\n")
+	proc.write("/proc/uptime", "100.00 1.00\n")
+	proc.write("/proc/meminfo", "MemTotal: 1000 kB\n")
+	if _, err := supervisor.Processes(); err != nil {
+		t.Fatal(err)
+	}
+	proc.write("/proc/uptime", "110.00 1.00\n")
+	proc.write("/sys/fs/cgroup/system.slice/workload.scope/cpu.stat", "usage_usec 10000000\n")
+	fs.armed.Store(true)
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := supervisor.Processes()
+		firstDone <- err
+	}()
+	<-fs.read
+	if err := baseFS.WriteFileString("/proc/uptime", "120.00 1.00\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := baseFS.WriteFileString("/sys/fs/cgroup/system.slice/workload.scope/cpu.stat", "usage_usec 20000000\n"); err != nil {
+		t.Fatal(err)
+	}
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := supervisor.Processes()
+		secondDone <- err
+	}()
+	secondFinished := false
+	select {
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+		secondFinished = true
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(fs.release)
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+	if !secondFinished {
+		if err := <-secondDone; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := baseFS.WriteFileString("/proc/uptime", "130.00 1.00\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := baseFS.WriteFileString("/sys/fs/cgroup/system.slice/workload.scope/cpu.stat", "usage_usec 30000000\n"); err != nil {
+		t.Fatal(err)
+	}
+	processes, err := supervisor.Processes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, process := range processes {
+		if process.Name == "api/web" {
+			if process.CPU.Total != 100 {
+				t.Fatalf("CPU sample used an out-of-order uptime: %#v", process.CPU)
+			}
+			return
+		}
+	}
+	t.Fatal("api/web process was not reported")
 }

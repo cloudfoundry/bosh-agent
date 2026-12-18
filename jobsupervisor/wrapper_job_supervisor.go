@@ -15,12 +15,13 @@ import (
 const wrapperJobSupervisorLogTag = "wrapperJobSupervisor"
 
 type wrapperJobSupervisor struct {
-	delegate    JobSupervisor
-	fs          system.FileSystem
-	dirProvider directories.Provider
-	logger      boshlog.Logger
-	rebootMu    sync.Mutex
-	reboot      *rebootHooks
+	delegate        JobSupervisor
+	fs              system.FileSystem
+	dirProvider     directories.Provider
+	logger          boshlog.Logger
+	rebootMu        sync.Mutex
+	reboot          *rebootHooks
+	monitoredReboot *rebootHooks
 }
 
 func NewWrapperJobSupervisor(delegate JobSupervisor, fs system.FileSystem, dirProvider directories.Provider, logger boshlog.Logger) JobSupervisor {
@@ -262,9 +263,25 @@ type failureMonitor interface {
 // through the instance status.
 func (w *wrapperJobSupervisor) MonitorJobFailures(handler JobFailureHandler) error {
 	if monitor, ok := w.delegate.(failureMonitor); ok {
-		return monitor.MonitorJobFailuresUnless(handler, w.rebootHooksInFlight)
+		return monitor.MonitorJobFailuresUnless(handler, w.rebootHooksPlanned)
 	}
 	return w.delegate.MonitorJobFailures(handler)
+}
+
+// rebootHooksPlanned covers the poll that first sees a sequence, even if it
+// finished between polls.
+func (w *wrapperJobSupervisor) rebootHooksPlanned() bool {
+	w.rebootMu.Lock()
+	defer w.rebootMu.Unlock()
+	hooks := w.reboot
+	if hooks == nil {
+		return false
+	}
+	if hooks != w.monitoredReboot {
+		w.monitoredReboot = hooks
+		return true
+	}
+	return hooks.inFlight()
 }
 
 func (w *wrapperJobSupervisor) HealthRecorder(status string) {

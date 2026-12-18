@@ -7,10 +7,12 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"code.cloudfoundry.org/clock/fakeclock"
+	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 
 	boshalert "github.com/cloudfoundry/bosh-agent/v2/agent/alert"
 	"github.com/cloudfoundry/bosh-agent/v2/jobsupervisor"
@@ -21,6 +23,16 @@ import (
 type alertRecorder struct {
 	mu     sync.Mutex
 	alerts []boshalert.MonitAlert
+}
+
+type alertPlannedCapture struct {
+	jobsupervisor.JobSupervisor
+	planned chan func() bool
+}
+
+func (m *alertPlannedCapture) MonitorJobFailuresUnless(_ jobsupervisor.JobFailureHandler, planned func() bool) error {
+	m.planned <- planned
+	return nil
 }
 
 func (r *alertRecorder) handle(alert boshalert.MonitAlert) error {
@@ -150,6 +162,76 @@ func TestSystemdAlertsAttributeCheckerRestartsToTargets(t *testing.T) {
 	if severity, _ := adapter.Severity(); severity != boshalert.SeverityAlert {
 		t.Fatalf("checker alert severity = %d", severity)
 	}
+}
+
+func TestSystemdAlertsAttributeCheckerFailuresToTargetsThatAreCheckers(t *testing.T) {
+	l := newLifecycle(t)
+	if err := l.fs.WriteFileString("/var/vcap/jobs/api/config/bpm.yml", `processes:
+- name: web
+- name: b
+  restarts_on_exit: [web]
+- name: a
+  restarts_on_exit: [b]
+`); err != nil {
+		t.Fatal(err)
+	}
+	l.running()
+	recorder := &alertRecorder{}
+	poll := jobsupervisor.NewSystemdFailurePoller(l.systemd, recorder.handle, nil)
+	poll()
+	l.systemctl.Set("bosh-job-api.a.service", fakes.UnitState{ActiveState: "active", SubState: "running", NRestarts: 1})
+	poll()
+	expectAlerts(t, recorder, "api/b: does not exist/restart")
+}
+
+func TestSystemdAlertsCheckerAlreadyFailedWhenAgentStarts(t *testing.T) {
+	l := newLifecycle(t)
+	if err := l.fs.WriteFileString("/var/vcap/jobs/api/config/bpm.yml", `processes:
+- name: web
+- name: checker
+  restarts_on_exit: [web]
+`); err != nil {
+		t.Fatal(err)
+	}
+	l.running()
+	l.newAgent()
+	l.recover(false)
+	l.systemctl.Set("bosh-job-api.checker.service", fakes.UnitState{ActiveState: "failed", SubState: "failed", Result: "start-limit-hit", NRestarts: 4})
+	recorder := &alertRecorder{}
+	poll := jobsupervisor.NewSystemdFailurePoller(l.systemd, recorder.handle, nil)
+	poll()
+	expectAlerts(t, recorder, "api/web: does not exist/restart")
+	poll()
+	expectAlerts(t, recorder)
+}
+
+func TestSystemdAlertsSuppressFailureOnFirstPollAfterFastRebootSequence(t *testing.T) {
+	l := newLifecycle(t)
+	l.running()
+	capture := &alertPlannedCapture{JobSupervisor: l.systemd, planned: make(chan func() bool, 1)}
+	wrapper := jobsupervisor.NewWrapperJobSupervisor(capture, l.fs, l.dirs, boshlog.NewLogger(boshlog.LevelNone))
+	if err := wrapper.MonitorJobFailures(func(boshalert.MonitAlert) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	planned := <-capture.planned
+	recorder := &alertRecorder{}
+	poll := jobsupervisor.NewSystemdFailurePoller(l.systemd, recorder.handle, planned)
+	poll()
+	expectAlerts(t, recorder)
+	done := wrapper.(interface {
+		StartRebootHooks(func(string) error) <-chan struct{}
+	}).StartRebootHooks(func(script string) error {
+		if script == "post-start" {
+			l.systemctl.Set(apiUnit, fakes.UnitState{ActiveState: "active", SubState: "running", NRestarts: 1})
+		}
+		return nil
+	})
+	<-done
+	poll()
+	expectAlerts(t, recorder)
+	l.systemctl.Set(apiUnit, fakes.UnitState{ActiveState: "active", SubState: "running", NRestarts: 2})
+	poll()
+	expectAlerts(t, recorder, "api/web: does not exist/restart")
 }
 
 func TestSystemdAlertsTargetCrashKeepsItsOwnDescription(t *testing.T) {
@@ -293,11 +375,19 @@ func TestSystemdFailureMonitorLoopStopsWhenCancelled(t *testing.T) {
 	l.running()
 	recorder := &alertRecorder{}
 	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	done := make(chan error, 1)
+	baseline := make(chan struct{}, 1)
+	var showCount atomic.Int32
+	l.systemctl.AfterCommand = func(command string) {
+		if strings.HasPrefix(command, "systemctl show") && showCount.Add(1) == 1 {
+			baseline <- struct{}{}
+		}
+	}
 	go func() {
 		done <- jobsupervisor.MonitorSystemdJobFailures(ctx, l.systemd, recorder.handle, time.Millisecond)
 	}()
-	time.Sleep(20 * time.Millisecond)
+	<-baseline
 	l.systemctl.Set(apiUnit, fakes.UnitState{ActiveState: "active", SubState: "running", NRestarts: 1})
 	deadline := time.Now().Add(5 * time.Second)
 	for {

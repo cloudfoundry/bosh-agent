@@ -49,8 +49,9 @@ const systemdFailureRecoveryWindow = 60 * time.Second
 // Planned changes alert nothing: the Director's stop intent, a drain
 // drop-in on the unit (Unmonitor), a local stop of the unit's job, or
 // planned() (the wrapper's reboot sequence). Meanwhile baselines follow the
-// units and open failures close silently, so the planned change doesn't
-// alert afterwards either.
+// units and open failures close silently. The first poll after a reboot
+// sequence completes is also treated as planned, so failures first observed
+// in that poll are reported through instance status; later new failures alert.
 //
 // When the query fails (systemd unreachable) the poll is skipped and the
 // baselines kept: the next successful poll still sees restarts that happened
@@ -63,10 +64,11 @@ type systemdFailureMonitor struct {
 }
 
 type unitFailureState struct {
-	restarts     int
-	failing      bool
-	failed       bool
-	healthySince time.Time
+	restarts               int
+	failing                bool
+	failed                 bool
+	checkerFailureReported bool
+	healthySince           time.Time
 }
 
 type unitObservation struct {
@@ -157,14 +159,15 @@ func (s *systemdJobSupervisor) pollJobFailures(monitor *systemdFailureMonitor, h
 		service := s.identity(unit)
 		unitPlanned := allPlanned || localStops[service] ||
 			s.fs.FileExists(filepath.Join(systemdUnitDirectory, unit+".d", "agent-drain.conf"))
-		if _, checker := checkerTargets[unit]; checker {
+		healthCheckFailedBy, healthCheckFailed := healthCheckFailures[unit]
+		if _, checker := checkerTargets[unit]; checker && !healthCheckFailed {
 			continue
 		}
-		alerts := monitor.observe(unit, service, observation, unitPlanned)
-		if healthCheckFailedBy, found := healthCheckFailures[unit]; found {
-			alerts = append(alerts, monitor.observeFailure(unit, service, observation, unitPlanned, true,
-				fmt.Sprintf("restarted because its health check %s failed", healthCheckFailedBy))...)
+		description := ""
+		if healthCheckFailed {
+			description = fmt.Sprintf("restarted because its health check %s failed", healthCheckFailedBy)
 		}
+		alerts := monitor.observeFailure(unit, service, observation, unitPlanned, healthCheckFailed, description)
 		for _, alert := range alerts {
 			if err := handler(alert); err != nil {
 				s.logger.Error("systemdJobSupervisor", "Handling failure alert for %s: %s", service, err)
@@ -200,7 +203,7 @@ func (m *systemdFailureMonitor) observe(unit, service string, observation unitOb
 func (m *systemdFailureMonitor) observeFailure(unit, service string, observation unitObservation, planned, healthCheckFailed bool, description string) []boshalert.MonitAlert {
 	state, seen := m.units[unit]
 	if planned {
-		m.units[unit] = &unitFailureState{restarts: observation.restarts}
+		m.units[unit] = &unitFailureState{restarts: observation.restarts, failed: observation.active == "failed"}
 		return nil
 	}
 	if !seen {
@@ -215,8 +218,9 @@ func (m *systemdFailureMonitor) observeFailure(unit, service string, observation
 		}
 	}
 	failed := observation.active == "failed"
-	crashing := healthCheckFailed || newRestarts > 0 || strings.HasPrefix(observation.sub, "auto-restart") ||
+	unitCrashed := newRestarts > 0 || strings.HasPrefix(observation.sub, "auto-restart") ||
 		observation.active == "activating" && observation.restarts > 0
+	crashing := healthCheckFailed || unitCrashed
 
 	var alerts []boshalert.MonitAlert
 	switch {
@@ -227,10 +231,10 @@ func (m *systemdFailureMonitor) observeFailure(unit, service string, observation
 		state.healthySince = time.Time{}
 	case crashing:
 		if !state.failing {
-			if healthCheckFailed {
-				alerts = append(alerts, systemdAlert(service, "does not exist", "restart", description))
-			} else {
+			if unitCrashed {
 				alerts = append(alerts, systemdAlert(service, "does not exist", "restart", "process is not running"))
+			} else {
+				alerts = append(alerts, systemdAlert(service, "does not exist", "restart", description))
 			}
 			state.failing = true
 		}
@@ -255,7 +259,7 @@ func (m *systemdFailureMonitor) observeFailure(unit, service string, observation
 func (m *systemdFailureMonitor) observeChecker(unit string, observation unitObservation, planned bool) bool {
 	state, seen := m.units[unit]
 	if planned {
-		m.units[unit] = &unitFailureState{restarts: observation.restarts}
+		m.units[unit] = &unitFailureState{restarts: observation.restarts, failed: observation.active == "failed"}
 		return false
 	}
 	if !seen {
@@ -266,11 +270,23 @@ func (m *systemdFailureMonitor) observeChecker(unit string, observation unitObse
 	if observation.restarts < state.restarts {
 		newRestarts = observation.restarts
 	}
-	crashing := newRestarts > 0 || strings.HasPrefix(observation.sub, "auto-restart") ||
+	newlyFailed := observation.active == "failed" && !state.failed
+	unitCrashed := newRestarts > 0 || strings.HasPrefix(observation.sub, "auto-restart") ||
 		observation.active == "activating" && observation.restarts > 0
 	state.restarts = observation.restarts
 	state.failed = observation.active == "failed"
-	return crashing
+	if newlyFailed && !state.checkerFailureReported {
+		state.checkerFailureReported = true
+		return true
+	}
+	if unitCrashed {
+		state.checkerFailureReported = true
+		return true
+	}
+	if observation.active == "active" && newRestarts == 0 {
+		state.checkerFailureReported = false
+	}
+	return false
 }
 
 func systemdAlert(service, event, action, description string) boshalert.MonitAlert {

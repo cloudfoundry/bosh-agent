@@ -53,14 +53,14 @@ func newSystemdVitals(fs boshsys.FileSystem) *systemdVitals {
 // workload can't be found are left out.
 func (v *systemdVitals) collect(mainPIDs map[string]int) map[string]Process {
 	result := make(map[string]Process, len(mainPIDs))
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	uptime, err := v.uptime()
 	if err != nil {
 		return result
 	}
 	memTotalKb := v.memTotalKb()
 
-	v.mu.Lock()
-	defer v.mu.Unlock()
 	for unit := range v.samples {
 		if _, found := mainPIDs[unit]; !found {
 			delete(v.samples, unit)

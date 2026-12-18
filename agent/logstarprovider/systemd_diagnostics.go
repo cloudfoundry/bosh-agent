@@ -77,7 +77,10 @@ func (l logsTarProvider) systemdDiagnostics() (string, error) {
 		if err := l.fs.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return err
 		}
-		return l.fs.WriteFileString(path, contents)
+		if err := l.fs.WriteFileString(path, contents); err != nil {
+			return err
+		}
+		return l.fs.Chmod(path, 0600)
 	}
 	for name, contents := range files {
 		if err := write(filepath.Join(dir, name), contents); err != nil {
