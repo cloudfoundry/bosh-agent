@@ -415,12 +415,74 @@ func (s *systemdJobSupervisor) Stop() error {
 	if err := s.fs.WriteFileString(s.stopIntentPath(), "stopped"); err != nil {
 		return bosherr.WrapError(err, "Persisting systemd stop intent")
 	}
-	stopArgs := append([]string{"stop"}, s.units()...)
-	stopArgs = append(stopArgs, systemdJobsTarget)
-	if _, _, _, err := s.runner.RunCommand("systemctl", stopArgs...); err != nil {
+	jobUnits, err := s.unitsInStopOrder()
+	if err != nil {
+		return err
+	}
+	for _, units := range jobUnits {
+		if len(units) == 0 {
+			continue
+		}
+		stopArgs := append([]string{"stop"}, units...)
+		if _, _, _, err := s.runner.RunCommand("systemctl", stopArgs...); err != nil {
+			return bosherr.WrapError(err, "Stopping systemd job units")
+		}
+	}
+	if _, _, _, err := s.runner.RunCommand("systemctl", "stop", systemdJobsTarget); err != nil {
 		return bosherr.WrapError(err, "Stopping systemd jobs target")
 	}
 	return nil
+}
+
+func (s *systemdJobSupervisor) unitsInStopOrder() ([][]string, error) {
+	s.mu.Lock()
+	jobs := make(map[string]bpmJobRegistration, len(s.jobs))
+	for name, registration := range s.jobs {
+		jobs[name] = registration
+	}
+	s.mu.Unlock()
+	declared := make(map[string][]string, len(jobs))
+	for name, registration := range jobs {
+		declared[name] = registration.startsAfter
+	}
+	startsAfter, err := resolveStartsAfter(declared)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(jobs))
+	for name := range jobs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	visited := make(map[string]bool, len(jobs))
+	var startOrder []string
+	var visit func(string)
+	visit = func(name string) {
+		if visited[name] {
+			return
+		}
+		visited[name] = true
+		dependencies := append([]string(nil), startsAfter[name]...)
+		sort.Strings(dependencies)
+		for _, dependency := range dependencies {
+			visit(dependency)
+		}
+		startOrder = append(startOrder, name)
+	}
+	for _, name := range names {
+		visit(name)
+	}
+	jobUnits := make([][]string, 0, len(startOrder))
+	for i := len(startOrder) - 1; i >= 0; i-- {
+		name := startOrder[i]
+		units := make([]string, 0, len(jobs[name].config.Processes))
+		for _, process := range jobs[name].config.Processes {
+			units = append(units, systemdUnitName(name, process.Name))
+		}
+		sort.Strings(units)
+		jobUnits = append(jobUnits, units)
+	}
+	return jobUnits, nil
 }
 
 func (s *systemdJobSupervisor) StopAndWait() error {

@@ -460,27 +460,44 @@ func TestSystemdSupervisorReportsRestartObservedBetweenPolls(t *testing.T) {
 	}
 }
 
-func TestSystemdSupervisorStopExplicitlyStopsEveryUnit(t *testing.T) {
+func TestSystemdSupervisorStopStopsDependentJobsBeforeDependencies(t *testing.T) {
 	fs := fakesys.NewFakeFileSystem()
 	runner := fakesys.NewFakeCmdRunner()
-	config := "/jobs/api/config/bpm.yml"
-	if err := fs.WriteFileString(config, "processes:\n- name: server\n"); err != nil {
+	dbConfig := "/jobs/db/config/bpm.yml"
+	webConfig := "/jobs/web/config/bpm.yml"
+	if err := fs.WriteFileString(dbConfig, "processes:\n- name: db\n"); err != nil {
 		t.Fatal(err)
 	}
 	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
-	if err := supervisor.AddJob("api", 0, config); err != nil {
+	if err := supervisor.AddJob("db", 0, dbConfig); err != nil {
+		t.Fatal(err)
+	}
+	configurer := supervisor.(interface {
+		ConfigureBPMJob(string, int, string, []string) error
+	})
+	if err := fs.WriteFileString(webConfig, "processes:\n- name: server\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := configurer.ConfigureBPMJob("web", 0, webConfig, []string{"db"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := supervisor.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	want := "systemctl stop bosh-job-api.server.service bosh-jobs.target"
+	want := []string{
+		"systemctl stop bosh-job-web.server.service",
+		"systemctl stop bosh-job-db.db.service",
+		"systemctl stop bosh-jobs.target",
+	}
+	var got []string
 	for _, command := range runner.RunCommands {
-		if strings.Join(command, " ") == want {
-			return
+		if strings.HasPrefix(strings.Join(command, " "), "systemctl stop ") {
+			got = append(got, strings.Join(command, " "))
 		}
 	}
-	t.Fatalf("Stop() did not explicitly stop the generated unit: commands = %#v", runner.RunCommands)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("Stop() commands = %q, want %q", got, want)
+	}
 }
 
 func TestSystemdSupervisorProcessQueryDoesNotConsumeRestartFailure(t *testing.T) {

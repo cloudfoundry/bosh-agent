@@ -211,7 +211,7 @@ func TestLifecycleBoshStop(t *testing.T) {
 	}
 	intentAtStop := false
 	l.systemctl.BeforeCommand = func(command string) {
-		if command == "systemctl stop "+apiUnit+" "+workerUnit+" "+target {
+		if command == "systemctl stop "+target {
 			intentAtStop = l.fs.FileExists(jobsupervisor.SystemdStopIntentPath(l.dirs))
 		}
 	}
@@ -268,7 +268,7 @@ func TestLifecycleRestart(t *testing.T) {
 	l.must(l.sup.StopAndWait())
 	l.apply()
 	l.must(l.sup.Start())
-	if got := l.targetEvents(); strings.Join(got, ",") != "systemctl stop "+apiUnit+" "+workerUnit+" "+target+",systemctl start --no-block "+target {
+	if got := l.targetEvents(); strings.Join(got, ",") != "systemctl stop "+target+",systemctl start --no-block "+target {
 		t.Fatalf("restart ran %q", got)
 	}
 	if got := l.systemctl.State(apiUnit).NRestarts; got != 0 {
