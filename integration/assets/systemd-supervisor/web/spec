@@ -7,8 +7,8 @@ templates:
   bpm.yml: config/bpm.yml
   proc.sh: bin/proc
   ready.sh: bin/ready
-  drain.sh: bin/drain
-  pre-start.sh: bin/pre-start
-  post-start.sh: bin/post-start
+  drain.sh: bin/drain.sh
+  pre-start.sh: bin/pre-start.sh
+  post-start.sh: bin/post-start.sh
 packages: []
 properties: {}
