@@ -429,7 +429,7 @@ func (c Controller) target(job string) (target, error) {
 	return t, nil
 }
 
-var monitCheck = regexp.MustCompile(`^\s*check\s+\S+\s+"?([^"\s]+)"?`)
+var monitCheck = regexp.MustCompile(`^\s*check\s+\S+\s+['"]?([^'"\s]+)['"]?`)
 
 // monitServices lists the services the job's monit files declare, the same
 // files the agent registers with Monit for the job.

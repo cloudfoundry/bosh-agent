@@ -12,12 +12,15 @@ import (
 )
 
 type compositeJobSupervisor struct {
-	monit       JobSupervisor
-	systemd     JobSupervisor
-	mu          sync.Mutex
-	monitJobs   map[string]string
-	systemdJobs map[string]struct{}
-	configured  bool
+	monit             JobSupervisor
+	systemd           JobSupervisor
+	mu                sync.Mutex
+	monitJobs         map[string]string
+	systemdJobs       map[string]struct{}
+	stagedMonitJobs   map[string]string
+	stagedSystemdJobs map[string]struct{}
+	staging           bool
+	configured        bool
 }
 
 func NewCompositeJobSupervisor(monit, systemd JobSupervisor, _ boshlog.Logger) JobSupervisor {
@@ -26,8 +29,9 @@ func NewCompositeJobSupervisor(monit, systemd JobSupervisor, _ boshlog.Logger) J
 
 func (s *compositeJobSupervisor) BeginJobConfiguration() {
 	s.mu.Lock()
-	s.monitJobs = map[string]string{}
-	s.systemdJobs = map[string]struct{}{}
+	s.stagedMonitJobs = map[string]string{}
+	s.stagedSystemdJobs = map[string]struct{}{}
+	s.staging = true
 	s.configured = true
 	s.mu.Unlock()
 	if resetter, ok := s.systemd.(interface{ BeginJobConfiguration() }); ok {
@@ -39,12 +43,28 @@ func (s *compositeJobSupervisor) Reload() error {
 	if err := s.monit.Reload(); err != nil {
 		return err
 	}
-	return s.systemd.Reload()
+	if err := s.systemd.Reload(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.staging {
+		s.monitJobs = s.stagedMonitJobs
+		s.systemdJobs = s.stagedSystemdJobs
+		s.stagedMonitJobs = nil
+		s.stagedSystemdJobs = nil
+		s.staging = false
+	}
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *compositeJobSupervisor) AddJob(name string, index int, path string) error {
 	s.mu.Lock()
-	if previous, found := s.monitJobs[name]; found && previous == path {
+	jobs := s.monitJobs
+	if s.staging {
+		jobs = s.stagedMonitJobs
+	}
+	if previous, found := jobs[name]; found && previous == path {
 		s.mu.Unlock()
 		return nil
 	}
@@ -53,7 +73,11 @@ func (s *compositeJobSupervisor) AddJob(name string, index int, path string) err
 		return err
 	}
 	s.mu.Lock()
-	s.monitJobs[name] = path
+	if s.staging {
+		s.stagedMonitJobs[name] = path
+	} else {
+		s.monitJobs[name] = path
+	}
 	s.configured = true
 	s.mu.Unlock()
 	return nil
@@ -70,7 +94,11 @@ func (s *compositeJobSupervisor) ConfigureBPMJob(name string, index int, path st
 		return err
 	}
 	s.mu.Lock()
-	s.systemdJobs[name] = struct{}{}
+	if s.staging {
+		s.stagedSystemdJobs[name] = struct{}{}
+	} else {
+		s.systemdJobs[name] = struct{}{}
+	}
 	s.configured = true
 	s.mu.Unlock()
 	return nil
@@ -228,6 +256,13 @@ func (s *compositeJobSupervisor) Status() string {
 	return "failing"
 }
 
+func (s *compositeJobSupervisor) RecoveryFailed() bool {
+	if recovery, ok := s.systemd.(interface{ RecoveryFailed() bool }); ok {
+		return recovery.RecoveryFailed()
+	}
+	return false
+}
+
 func (s *compositeJobSupervisor) Processes() ([]Process, error) {
 	monit, systemd := s.hasSupervisors()
 	var processes []Process
@@ -248,16 +283,10 @@ func (s *compositeJobSupervisor) Processes() ([]Process, error) {
 	return processes, nil
 }
 func (s *compositeJobSupervisor) MonitorJobFailures(handler JobFailureHandler) error {
-	monit, systemd := s.hasSupervisors()
-	if monit {
-		if err := s.monit.MonitorJobFailures(handler); err != nil {
-			return err
-		}
+	if err := s.monit.MonitorJobFailures(handler); err != nil {
+		return err
 	}
-	if systemd {
-		return s.systemd.MonitorJobFailures(handler)
-	}
-	return nil
+	return s.systemd.MonitorJobFailures(handler)
 }
 func (s *compositeJobSupervisor) HealthRecorder(string) {}
 

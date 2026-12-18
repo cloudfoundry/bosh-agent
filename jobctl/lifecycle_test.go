@@ -88,8 +88,17 @@ func (i *instance) expect(status string, processes map[string]string) {
 	}
 	got, err := i.agent.Processes()
 	i.must(err)
+	if len(got) != len(processes) {
+		i.t.Fatalf("process count = %d, want %d: %#v", len(got), len(processes), got)
+	}
+	seen := make(map[string]bool, len(got))
 	for _, process := range got {
-		if processes[process.Name] != process.State {
+		if seen[process.Name] {
+			i.t.Fatalf("duplicate process %s", process.Name)
+		}
+		seen[process.Name] = true
+		state, ok := processes[process.Name]
+		if !ok || state != process.State {
 			i.t.Fatalf("process %s = %q, want %q", process.Name, process.State, processes[process.Name])
 		}
 	}

@@ -52,6 +52,17 @@ var _ = Describe("WrapperJobSupervisor", func() {
 	})
 
 	Describe("Start", func() {
+		It("clears both supervisor stop markers after a successful Director start", func() {
+			monitMarker := filepath.Join(dirProvider.MonitDir(), "stopped")
+			systemdMarker := SystemdStopIntentPath(dirProvider)
+			Expect(fs.WriteFileString(monitMarker, "")).To(Succeed())
+			Expect(fs.WriteFileString(systemdMarker, "stopped")).To(Succeed())
+
+			Expect(wrapper.Start()).To(Succeed())
+			Expect(fs.FileExists(monitMarker)).To(BeFalse())
+			Expect(fs.FileExists(systemdMarker)).To(BeFalse())
+		})
+
 		It("should delegate to the underlying job supervisor", func() {
 			boomError := errors.New("BOOM")
 			fakeSupervisor.StartErr = boomError

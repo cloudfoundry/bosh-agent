@@ -37,12 +37,32 @@ func TestCompositeSupervisorTracksRegistrationByIdentity(t *testing.T) {
 	}
 }
 
+func TestCompositeSupervisorKeepsInstalledRegistrationsDuringConfiguration(t *testing.T) {
+	monit := fakes.NewFakeJobSupervisor()
+	systemd := fakes.NewFakeJobSupervisor()
+	composite := jobsupervisor.NewCompositeJobSupervisor(monit, systemd, boshlog.NewLogger(boshlog.LevelNone))
+	if err := composite.AddJob("legacy", 0, "/jobs/legacy/monit"); err != nil {
+		t.Fatal(err)
+	}
+	composite.(interface{ BeginJobConfiguration() }).BeginJobConfiguration()
+	if err := composite.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !monit.Stopped {
+		t.Fatal("Director stop could not reach the installed Monit jobs during configuration")
+	}
+}
+
 func TestCompositeSupervisorReportsFailingWhenBPMRecoveryFails(t *testing.T) {
 	fs := fakesys.NewFakeFileSystem()
 	runner := fakesys.NewFakeCmdRunner()
 	monit := fakes.NewFakeJobSupervisor()
+	monit.ProcessesStatus = []jobsupervisor.Process{{Name: "api/web", State: "failing"}}
 	systemd := jobsupervisor.NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
 	composite := jobsupervisor.NewCompositeJobSupervisor(monit, systemd, boshlog.NewLogger(boshlog.LevelNone))
+	if err := composite.AddJob("api", 0, "/jobs/api/monit"); err != nil {
+		t.Fatal(err)
+	}
 	recoverer := composite.(interface {
 		RecoverBPMJobs([]models.Job, bool) error
 	})
@@ -51,6 +71,13 @@ func TestCompositeSupervisorReportsFailingWhenBPMRecoveryFails(t *testing.T) {
 	}
 	if got := composite.Status(); got != "failing" {
 		t.Fatalf("status after BPM recovery failure = %q, want failing", got)
+	}
+	if err := jobsupervisor.WriteLocalStop(fs, boshdir.NewProvider("/var/vcap"), jobsupervisor.LocalStop{Job: "api", Processes: []string{"api/web"}}); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := jobsupervisor.NewWrapperJobSupervisor(composite, fs, boshdir.NewProvider("/var/vcap"), boshlog.NewLogger(boshlog.LevelNone))
+	if got := wrapper.Status(); got != "failing" {
+		t.Fatalf("local stop hid BPM recovery failure: status = %q", got)
 	}
 }
 

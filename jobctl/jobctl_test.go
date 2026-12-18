@@ -473,10 +473,30 @@ func TestStartMonitJobWaitsUntilRunningAndReportsFailures(t *testing.T) {
 }
 
 func TestMonitWaitTimesOut(t *testing.T) {
+	skipLinuxOnly(t)
 	_, runner, _, ctl := setup(t)
-	runner.on(monit+" summary", "Process 'postgres' running\nProcess 'pg-backup' running\nFile 'pg-conf' accessible\n")
+	const summary = "Process 'postgres' running\nProcess 'pg-backup' running\nFile 'pg-conf' accessible\n"
+	runner.on(monit+" summary", summary)
 	if err := ctl.Run([]string{"stop", "db"}); err == nil || !strings.Contains(err.Error(), "Timed out") {
 		t.Fatalf("want timeout, got %v", err)
+	}
+	if !runner.ran(monit + " summary") {
+		t.Fatal("Monit summary response was not consumed")
+	}
+}
+
+func TestMonitProcessSelectionAcceptsSingleQuotedCheckNames(t *testing.T) {
+	skipLinuxOnly(t)
+	fs, runner, _, ctl := setup(t)
+	if err := fs.WriteFileString("/var/vcap/jobs/db/monit", "check process 'postgres'\n"); err != nil {
+		t.Fatal(err)
+	}
+	runner.on(monit+" summary", "Process 'postgres' not monitored\n")
+	if err := ctl.Run([]string{"stop", "--process", "postgres", "db"}); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.ran(monit + " stop postgres") {
+		t.Fatalf("single-quoted service was not selected: %#v", runner.commands)
 	}
 }
 

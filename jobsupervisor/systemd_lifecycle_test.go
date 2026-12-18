@@ -504,12 +504,12 @@ func TestLifecycleApplyStopsOnlyRemovedJobs(t *testing.T) {
 		if strings.HasPrefix(command, "systemctl start") || strings.HasPrefix(command, "systemctl stop") {
 			l.event(command)
 		}
-		if command == "systemctl stop "+workerUnit {
+		if command == "systemctl stop --job-mode=ignore-dependencies "+workerUnit {
 			stoppedWithFile = l.fs.FileExists("/run/systemd/system/" + workerUnit)
 		}
 	}
 	l.apply()
-	l.expectEvents("systemctl stop " + workerUnit)
+	l.expectEvents("systemctl stop --job-mode=ignore-dependencies " + workerUnit)
 	if !stoppedWithFile || l.fs.FileExists("/run/systemd/system/"+workerUnit) {
 		t.Fatal("the removed job's unit was not stopped before its file was removed")
 	}

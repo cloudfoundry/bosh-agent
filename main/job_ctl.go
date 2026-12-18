@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	boshlog "github.com/cloudfoundry/bosh-utils/logger"
@@ -24,7 +25,7 @@ func runJobCtl(args []string) int {
 	controller := jobctl.New(
 		boshsys.NewOsFileSystem(logger),
 		boshsys.NewExecCmdRunner(logger),
-		boshdirs.NewProvider(boshapp.DefaultBaseDirectory),
+		boshdirs.NewProvider(jobCtlBaseDirectory(os.Args[0])),
 		500*time.Millisecond,
 		5*time.Minute,
 	)
@@ -33,4 +34,15 @@ func runJobCtl(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func jobCtlBaseDirectory(executable string) string {
+	if filepath.Base(executable) != "bosh-job-ctl" {
+		return boshapp.DefaultBaseDirectory
+	}
+	absolute, err := filepath.Abs(executable)
+	if err != nil {
+		return boshapp.DefaultBaseDirectory
+	}
+	return filepath.Dir(filepath.Dir(filepath.Dir(absolute)))
 }

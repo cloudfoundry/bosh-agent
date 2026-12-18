@@ -4,9 +4,12 @@ package jobsupervisor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,15 +34,18 @@ type bpmJobRegistration struct {
 }
 
 type systemdJobSupervisor struct {
-	fs             boshsys.FileSystem
-	runner         systemctl
-	logger         boshlog.Logger
-	dirProvider    boshdir.Provider
-	mu             sync.Mutex
-	jobs           map[string]bpmJobRegistration
-	restarts       map[string]string
-	configured     bool
-	recoveryFailed bool
+	fs              boshsys.FileSystem
+	runner          systemctl
+	logger          boshlog.Logger
+	dirProvider     boshdir.Provider
+	mu              sync.Mutex
+	jobs            map[string]bpmJobRegistration
+	stagedJobs      map[string]bpmJobRegistration
+	staging         bool
+	statusRestarts  map[string]string
+	processRestarts map[string]string
+	configured      bool
+	recoveryFailed  bool
 	// awaitingJobs is set by RemoveAllJobs until the next job configuration,
 	// so the apply step's Reload leaves the installed units alone.
 	awaitingJobs bool
@@ -47,7 +53,7 @@ type systemdJobSupervisor struct {
 }
 
 func NewSystemdJobSupervisor(fs boshsys.FileSystem, runner systemctl, logger boshlog.Logger, dirProvider boshdir.Provider) JobSupervisor {
-	return &systemdJobSupervisor{fs: fs, runner: runner, logger: logger, dirProvider: dirProvider, jobs: make(map[string]bpmJobRegistration), restarts: make(map[string]string), firstTryPoll: 500 * time.Millisecond}
+	return &systemdJobSupervisor{fs: fs, runner: runner, logger: logger, dirProvider: dirProvider, jobs: make(map[string]bpmJobRegistration), statusRestarts: make(map[string]string), processRestarts: make(map[string]string), firstTryPoll: 500 * time.Millisecond}
 }
 
 func (s *systemdJobSupervisor) ConfigureBPMJob(jobName string, _ int, configPath string, startsAfter []string) error {
@@ -63,7 +69,12 @@ func (s *systemdJobSupervisor) ConfigureBPMJob(jobName string, _ int, configPath
 		return bosherr.WrapErrorf(err, "Validating config/bpm.yml for job %s", jobName)
 	}
 	s.mu.Lock()
-	s.jobs[jobName] = bpmJobRegistration{config: config, startsAfter: append([]string(nil), startsAfter...)}
+	registration := bpmJobRegistration{config: config, startsAfter: append([]string(nil), startsAfter...)}
+	if s.staging {
+		s.stagedJobs[jobName] = registration
+	} else {
+		s.jobs[jobName] = registration
+	}
 	s.configured = true
 	s.awaitingJobs = false
 	s.mu.Unlock()
@@ -177,12 +188,56 @@ func (s *systemdJobSupervisor) loadedInventoryMatches() bool {
 		return false
 	}
 	loaded, err := s.fs.ReadFile(s.loadedInventoryPath())
-	return err == nil && string(current) == string(loaded)
+	if err != nil || string(current) != string(loaded) {
+		return false
+	}
+	s.mu.Lock()
+	jobs := make(map[string]bpmJobRegistration, len(s.jobs))
+	for name, registration := range s.jobs {
+		jobs[name] = registration
+	}
+	s.mu.Unlock()
+	loadedDigest, err := s.fs.ReadFileString(s.loadedConfigurationPath())
+	return err == nil && strings.TrimSpace(loadedDigest) == configurationDigest(jobs)
+}
+
+func configurationDigest(jobs map[string]bpmJobRegistration) string {
+	var contents strings.Builder
+	names := make([]string, 0, len(jobs))
+	for name := range jobs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		registration := jobs[name]
+		contents.WriteString(strconv.Quote(name))
+		contents.WriteByte('\n')
+		for _, process := range registration.config.Processes {
+			contents.WriteString(strconv.Quote(process.Name))
+			contents.WriteByte(' ')
+			contents.WriteString(strconv.Quote(process.ReadyTimeout))
+			contents.WriteByte(' ')
+			for _, target := range process.RestartsOnExit {
+				contents.WriteString(strconv.Quote(target))
+				contents.WriteByte(' ')
+			}
+			contents.WriteByte('\n')
+		}
+		contents.WriteByte('|')
+		for _, dependency := range registration.startsAfter {
+			contents.WriteString(strconv.Quote(dependency))
+			contents.WriteByte(' ')
+		}
+		contents.WriteByte('\n')
+	}
+	digest := sha256.Sum256([]byte(contents.String()))
+	return hex.EncodeToString(digest[:])
 }
 
 func (s *systemdJobSupervisor) BeginJobConfiguration() {
 	s.mu.Lock()
-	s.jobs = make(map[string]bpmJobRegistration)
+	s.stagedJobs = make(map[string]bpmJobRegistration)
+	s.staging = true
 	s.configured = true
 	s.recoveryFailed = false
 	s.awaitingJobs = false
@@ -202,8 +257,12 @@ func (s *systemdJobSupervisor) Reload() error {
 		s.mu.Unlock()
 		return nil
 	}
-	jobs := make(map[string]bpmJobRegistration, len(s.jobs))
-	for name, registration := range s.jobs {
+	configuredJobs := s.jobs
+	if s.staging {
+		configuredJobs = s.stagedJobs
+	}
+	jobs := make(map[string]bpmJobRegistration, len(configuredJobs))
+	for name, registration := range configuredJobs {
 		jobs[name] = registration
 	}
 	s.mu.Unlock()
@@ -283,6 +342,16 @@ func (s *systemdJobSupervisor) Reload() error {
 	if err := s.writeAtomic(s.loadedInventoryPath(), string(manifest)); err != nil {
 		return bosherr.WrapError(err, "Recording daemon-reloaded systemd inventory")
 	}
+	if err := s.writeAtomic(s.loadedConfigurationPath(), configurationDigest(jobs)); err != nil {
+		return bosherr.WrapError(err, "Recording daemon-reloaded systemd configuration")
+	}
+	s.mu.Lock()
+	if s.staging {
+		s.jobs = s.stagedJobs
+		s.stagedJobs = nil
+		s.staging = false
+	}
+	s.mu.Unlock()
 	return nil
 }
 
@@ -318,7 +387,8 @@ func (s *systemdJobSupervisor) start(startNames []string) error {
 		return bosherr.WrapError(err, "Starting systemd jobs")
 	}
 	s.mu.Lock()
-	s.restarts = make(map[string]string)
+	s.statusRestarts = make(map[string]string)
+	s.processRestarts = make(map[string]string)
 	s.mu.Unlock()
 	return nil
 }
@@ -396,6 +466,7 @@ func (s *systemdJobSupervisor) Status() string {
 	if err != nil {
 		return "failing"
 	}
+	s.observeRestarts(states, s.statusRestarts)
 	// Aggregate over every unit, as the composite supervisor does: failing
 	// beats starting beats stopped beats running, so no unit hides another.
 	// A unit that is neither starting, active nor inactive (a crash retry,
@@ -409,6 +480,9 @@ func (s *systemdJobSupervisor) Status() string {
 			starting = true
 			allInactive = false
 		case state.active == "inactive":
+			if !s.fs.FileExists(s.stopIntentPath()) {
+				return "failing"
+			}
 			anyInactive = true
 		case state.active == "active":
 			allInactive = false
@@ -428,11 +502,18 @@ func (s *systemdJobSupervisor) Status() string {
 	return "running"
 }
 
+func (s *systemdJobSupervisor) RecoveryFailed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recoveryFailed
+}
+
 func (s *systemdJobSupervisor) Processes() ([]Process, error) {
 	states, err := s.unitStates()
 	if err != nil {
 		return nil, err
 	}
+	s.observeRestarts(states, s.processRestarts)
 	var result []Process
 	for _, unit := range s.units() {
 		state, found := states[unit]
@@ -530,18 +611,6 @@ func (s *systemdJobSupervisor) unitStates() (map[string]systemdUnitState, error)
 			return nil, bosherr.Errorf("systemd did not return state for unit %s", unit)
 		}
 	}
-	s.mu.Lock()
-	for unit, state := range result {
-		if state.restarts == "" {
-			continue
-		}
-		if previous, found := s.restarts[unit]; found && previous != state.restarts {
-			state.restarted = true
-			result[unit] = state
-		}
-		s.restarts[unit] = state.restarts
-	}
-	s.mu.Unlock()
 	if stdout, _, _, err := s.runner.RunCommand("systemctl", "list-jobs", "--no-legend", "--plain"); err == nil {
 		for _, line := range strings.Split(stdout, "\n") {
 			fields := strings.Fields(line)
@@ -557,6 +626,21 @@ func (s *systemdJobSupervisor) unitStates() (map[string]systemdUnitState, error)
 		}
 	}
 	return result, nil
+}
+
+func (s *systemdJobSupervisor) observeRestarts(states map[string]systemdUnitState, previousCounts map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for unit, state := range states {
+		if state.restarts == "" {
+			continue
+		}
+		if previous, found := previousCounts[unit]; found && previous != state.restarts {
+			state.restarted = true
+			states[unit] = state
+		}
+		previousCounts[unit] = state.restarts
+	}
 }
 
 func (s *systemdJobSupervisor) units() []string {
@@ -639,8 +723,18 @@ func (s *systemdJobSupervisor) removeStaleUnits(current map[string]SystemdUnitId
 		stale = append(stale, unit)
 	}
 	sort.Strings(stale)
-	if len(stale) > 0 {
-		args := append([]string{"stop"}, stale...)
+	var installed []string
+	for _, unit := range stale {
+		state, _, _, err := s.runner.RunCommand("systemctl", "show", "-p", "LoadState", "--value", unit)
+		if err != nil {
+			return bosherr.WrapErrorf(err, "Checking stale systemd unit %s", unit)
+		}
+		if strings.TrimSpace(state) != "not-found" {
+			installed = append(installed, unit)
+		}
+	}
+	if len(installed) > 0 {
+		args := append([]string{"stop", "--job-mode=ignore-dependencies"}, installed...)
 		if _, _, _, err := s.runner.RunCommand("systemctl", args...); err != nil {
 			return bosherr.WrapError(err, "Stopping stale systemd units before removal")
 		}
@@ -670,6 +764,10 @@ func (s *systemdJobSupervisor) inventoryPath() string {
 
 func (s *systemdJobSupervisor) loadedInventoryPath() string {
 	return filepath.Join(s.dirProvider.DataDir(), "bosh-agent", "systemd-units-loaded.json")
+}
+
+func (s *systemdJobSupervisor) loadedConfigurationPath() string {
+	return filepath.Join(s.dirProvider.DataDir(), "bosh-agent", "systemd-config-loaded.sha256")
 }
 
 func (s *systemdJobSupervisor) stopIntentPath() string {

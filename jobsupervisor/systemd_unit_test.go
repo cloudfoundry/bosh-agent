@@ -69,7 +69,9 @@ func TestGenerateSystemdUnitIsDeterministic(t *testing.T) {
 			t.Fatalf("unit contents changed on generation %d:\nfirst:\n%s\nnext:\n%s", i, want, got)
 		}
 	}
-	if strings.Index(want, "After=bosh-job-a-dependency.worker.service") > strings.Index(want, "After=bosh-job-z-dependency.worker.service") {
+	afterA := strings.Index(want, "After=bosh-job-a-dependency.worker.service")
+	afterZ := strings.Index(want, "After=bosh-job-z-dependency.worker.service")
+	if afterA < 0 || afterZ < 0 || afterA > afterZ {
 		t.Fatalf("After entries are not sorted:\n%s", want)
 	}
 }

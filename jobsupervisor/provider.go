@@ -71,7 +71,12 @@ func supportsSystemdJobs(fs interface{ ReadFileString(string) (string, error) })
 		return false
 	}
 	for _, line := range strings.Split(contents, "\n") {
-		if strings.Trim(strings.TrimSpace(line), `"`) == "VERSION_CODENAME=resolute" {
+		key, value, found := strings.Cut(line, "=")
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
+		if found && strings.TrimSpace(key) == "VERSION_CODENAME" && value == "resolute" {
 			return true
 		}
 	}

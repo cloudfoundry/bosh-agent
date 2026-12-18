@@ -79,6 +79,11 @@ func (w *wrapperJobSupervisor) Start() error {
 		return err
 	}
 	err := w.delegate.Start()
+	if err == nil {
+		if err = w.fs.RemoveAll(filepath.Join(w.dirProvider.MonitDir(), "stopped")); err == nil {
+			err = w.fs.RemoveAll(SystemdStopIntentPath(w.dirProvider))
+		}
+	}
 	w.HealthRecorder(w.delegate.Status())
 
 	return err
@@ -129,6 +134,9 @@ func (w *wrapperJobSupervisor) Status() string {
 		return "starting"
 	}
 	if rebootHooksFailed(w.fs, w.dirProvider) && !DirectorStopped(w.fs, w.dirProvider) {
+		return "failing"
+	}
+	if recovery, ok := w.delegate.(interface{ RecoveryFailed() bool }); ok && recovery.RecoveryFailed() {
 		return "failing"
 	}
 	stopped := w.locallyStoppedProcesses()

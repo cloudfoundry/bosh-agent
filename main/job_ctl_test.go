@@ -5,7 +5,18 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/cloudfoundry/bosh-agent/v2/app"
 )
+
+func TestJobCtlBaseDirectoryUsesInstalledLinkAndDefaults(t *testing.T) {
+	if got, want := jobCtlBaseDirectory("/opt/bosh-vm/bosh/bin/bosh-job-ctl"), "/opt/bosh-vm"; got != want {
+		t.Fatalf("installed base directory = %q, want %q", got, want)
+	}
+	if got := jobCtlBaseDirectory("bosh-agent"); got != app.DefaultBaseDirectory {
+		t.Fatalf("default base directory = %q, want %q", got, app.DefaultBaseDirectory)
+	}
+}
 
 func TestJobCtlHelpExplainsDrainOptions(t *testing.T) {
 	oldStdout := os.Stdout

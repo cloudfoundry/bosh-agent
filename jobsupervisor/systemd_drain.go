@@ -1,6 +1,7 @@
 package jobsupervisor
 
 import (
+	"errors"
 	"path/filepath"
 
 	bosherr "github.com/cloudfoundry/bosh-utils/errors"
@@ -33,16 +34,17 @@ func UnmonitorSystemdUnits(fs boshsys.FileSystem, runner systemdDrainRunner, uni
 
 // ClearSystemdDrainDropIns removes drain overrides and reloads systemd.
 func ClearSystemdDrainDropIns(fs boshsys.FileSystem, runner systemdDrainRunner, units []string) error {
+	var errs []error
 	for _, unit := range units {
 		dropIn := filepath.Join("/run/systemd/system", unit+".d", "agent-drain.conf")
 		if err := fs.RemoveAll(dropIn); err != nil {
-			return bosherr.WrapErrorf(err, "Removing drain drop-in for %s", unit)
+			errs = append(errs, bosherr.WrapErrorf(err, "Removing drain drop-in for %s", unit))
 		}
 	}
 	if len(units) > 0 {
 		if _, _, _, err := runner.RunCommand("systemctl", "daemon-reload"); err != nil {
-			return bosherr.WrapError(err, "Reloading systemd after drain")
+			errs = append(errs, bosherr.WrapError(err, "Reloading systemd after drain"))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
