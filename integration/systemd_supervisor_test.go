@@ -47,6 +47,14 @@ var _ = Describe("systemd-supervised jobs", Label("systemd-supervisor"), func() 
 		Expect(testEnvironment.CreateBlobFromAsset("systemd-supervisor/rendered.tgz", "systemd-templates")).To(Succeed())
 	})
 
+	JustAfterEach(func() {
+		if CurrentSpecReport().Failed() {
+			output, err := testEnvironment.RunCommand("sudo systemctl status bosh-jobs.target bosh-job-db.db.service bosh-job-web.server.service bosh-job-web.worker.service bosh-job-web.stubborn.service --no-pager --full || true; sudo journalctl -u bosh-job-db.db.service -u bosh-job-web.server.service -u bosh-job-web.worker.service -u bosh-job-web.stubborn.service -n 40 --no-pager || true")
+			Expect(err).NotTo(HaveOccurred())
+			GinkgoWriter.Printf("systemd job units after failed spec:\n%s", output)
+		}
+	})
+
 	It("starts v2 jobs in dependency order and waits for ready checks", func() {
 		applySystemdJobs("db", "web")
 
