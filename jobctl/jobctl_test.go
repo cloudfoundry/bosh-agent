@@ -321,6 +321,33 @@ func TestFailedShutdownDrainLeavesJobRunningAndClearsDrainState(t *testing.T) {
 	}
 }
 
+func TestFailedShutdownDrainDoesNotRestorePreviouslyStoppedMonitProcess(t *testing.T) {
+	skipLinuxOnly(t)
+	fs, runner, dirs, ctl := setup(t)
+	if err := fs.WriteFileString("/var/vcap/jobs/db/bin/drain", ""); err != nil {
+		t.Fatal(err)
+	}
+	runner.on(monit+" summary", "Process 'postgres' not monitored\n")
+	if err := ctl.Run([]string{"stop", "--process", "postgres", "db"}); err != nil {
+		t.Fatal(err)
+	}
+	runner.AddProcess(drainCommand("db", "job_shutdown"), &fakesys.FakeProcess{WaitResult: boshsys.Result{Stdout: "0", Stderr: "drain failed", ExitStatus: 1, Error: errors.New("exit status 1")}})
+	err := ctl.Run([]string{"stop", "db"})
+	if err == nil || !strings.Contains(err.Error(), "drain failed") {
+		t.Fatalf("want drain output in error, got %v", err)
+	}
+	if runner.ran(monit + " monitor postgres") {
+		t.Fatalf("failed whole-job drain restored the previously stopped process: %#v", runner.commands)
+	}
+	if !runner.ran(monit+" monitor pg-backup") || !runner.ran(monit+" monitor pg-conf") {
+		t.Fatalf("failed drain did not restore the other services: %#v", runner.commands)
+	}
+	stops := localStops(t, fs, dirs)
+	if len(stops) != 1 || strings.Join(stops[0].Processes, ",") != "postgres" {
+		t.Fatalf("local stop record = %#v", stops)
+	}
+}
+
 func TestSkipDrainAndProcessStopDoNotRunDrain(t *testing.T) {
 	skipLinuxOnly(t)
 	for _, args := range [][]string{{"stop", "--skip-drain", "api"}, {"stop", "-p", "web", "api"}} {

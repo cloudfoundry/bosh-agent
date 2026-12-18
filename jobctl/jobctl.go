@@ -190,7 +190,22 @@ func (c Controller) restoreAfterDrain(t target) error {
 	if len(t.units) > 0 {
 		return jobsupervisor.ClearSystemdDrainDropIns(c.fs, c.runner, t.units)
 	}
+	stops, err := jobsupervisor.ReadLocalStops(c.fs, c.dirProvider)
+	if err != nil {
+		return err
+	}
+	stopped := make(map[string]bool)
+	for _, stop := range stops {
+		if stop.Job == t.job {
+			for _, process := range stop.Processes {
+				stopped[process] = true
+			}
+		}
+	}
 	for _, service := range t.services {
+		if stopped[service] {
+			continue
+		}
 		if _, _, _, err := c.runner.RunCommand(c.monitPath(), "monitor", service); err != nil {
 			return bosherr.WrapErrorf(err, "Restoring monit service %s after drain", service)
 		}
