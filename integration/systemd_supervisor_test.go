@@ -206,11 +206,9 @@ func applySystemdJobs(jobNames ...string) {
 		Job:               applyspec.Job{Name: "systemd-integration", Templates: templates},
 		RenderedTemplatesArchive: applyspec.RenderedTemplatesArchiveSpec{
 			BlobstoreID: "systemd-templates",
-			SHA1:        "81c65a5d73eeb4dbb484701944dbb26d88ff1c6e",
+			SHA1:        "814895a46093728556365458de4e69b7fa0e3cb5",
 		},
 	})
-	Expect(err).NotTo(HaveOccurred())
-	_, err = testEnvironment.RunCommand("sudo install -d -o vcap -g vcap /var/vcap/data/systemd-supervisor")
 	Expect(err).NotTo(HaveOccurred())
 }
 
