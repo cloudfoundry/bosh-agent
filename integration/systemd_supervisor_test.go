@@ -209,7 +209,7 @@ func applySystemdJobs(jobNames ...string) {
 		Job:               applyspec.Job{Name: "systemd-integration", Templates: templates},
 		RenderedTemplatesArchive: applyspec.RenderedTemplatesArchiveSpec{
 			BlobstoreID: "systemd-templates",
-			SHA1:        "903a42334f105f657fb7babe85e06c61ba625135",
+			SHA1:        "4196e002067518148baaabd535a8a4989c48ae98",
 		},
 	})
 	Expect(err).NotTo(HaveOccurred())
