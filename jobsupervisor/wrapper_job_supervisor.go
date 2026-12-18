@@ -251,6 +251,7 @@ func (w *wrapperJobSupervisor) RemoveAllJobs() error {
 	w.cancelRebootHooks()
 	return w.delegate.RemoveAllJobs()
 }
+
 // failureMonitor is a supervisor whose failure alerts can be held while a
 // planned change runs.
 type failureMonitor interface {
