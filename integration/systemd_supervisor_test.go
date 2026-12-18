@@ -214,6 +214,8 @@ func applySystemdJobs(jobNames ...string) {
 	})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(testEnvironment.AgentClient.RunScript("pre-start", map[string]interface{}{})).To(Succeed())
+	_, err = testEnvironment.RunCommand("sudo install -d -o vcap -g vcap /var/vcap/data/systemd-supervisor")
+	Expect(err).NotTo(HaveOccurred())
 }
 
 func remoteCommand(command string) (string, error) {
