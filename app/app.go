@@ -405,6 +405,7 @@ func (app *app) buildApplierAndCompiler(
 		jobSupervisor,
 		dirProvider,
 		settings,
+		app.logger,
 	)
 
 	cmdRunner := boshrunner.NewFileLoggingCmdRunner(

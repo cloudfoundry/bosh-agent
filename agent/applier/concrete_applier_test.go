@@ -2,11 +2,13 @@ package applier_test
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/cloudfoundry/bosh-utils/logger/loggerfakes"
 	boshuuid "github.com/cloudfoundry/bosh-utils/uuid"
 	"github.com/stretchr/testify/assert"
 
@@ -67,9 +69,11 @@ var _ = Describe("concreteApplier", func() {
 		jobSupervisor     *fakejobsuper.FakeJobSupervisor
 		agentApplier      applier.Applier
 		settingsService   boshsettings.Service
+		logger            *loggerfakes.FakeLogger
 	)
 
 	BeforeEach(func() {
+		logger = &loggerfakes.FakeLogger{}
 		jobApplier = &fakejobs.FakeApplier{}
 		packageApplier = fakepackages.NewFakeApplier()
 		logRotateDelegate = &FakeLogRotateDelegate{}
@@ -82,6 +86,7 @@ var _ = Describe("concreteApplier", func() {
 			jobSupervisor,
 			boshdirs.NewProvider("/fake-base-dir"),
 			settingsService.GetSettings(),
+			logger,
 		)
 	})
 
@@ -198,7 +203,7 @@ var _ = Describe("concreteApplier", func() {
 
 			It("fails before removing or applying any job", func() {
 				agentApplier = applier.NewConcreteApplier(jobApplier, packageApplier, logRotateDelegate,
-					systemdCapableSupervisor{jobSupervisor}, boshdirs.NewProvider("/fake-base-dir"), settingsService.GetSettings())
+					systemdCapableSupervisor{jobSupervisor}, boshdirs.NewProvider("/fake-base-dir"), settingsService.GetSettings(), logger)
 
 				err := agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: cycle})
 				Expect(err).To(MatchError(ContainSubstring("starts_after cycle: a -> b -> a")))
@@ -208,6 +213,24 @@ var _ = Describe("concreteApplier", func() {
 
 			It("ignores starts_after on platforms without systemd jobs, where every job uses Monit", func() {
 				Expect(agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: cycle})).To(Succeed())
+			})
+		})
+
+		Context("when a bpm job starts_after a job supervised by Monit", func() {
+			jobs := []models.Job{
+				{Name: "web", SchemaVersion: "2.0", Supervisor: "bpm", StartsAfter: []string{"db", "absent"}},
+				{Name: "db", SchemaVersion: "2.0", Supervisor: "monit"},
+			}
+
+			It("warns naming both jobs, and stays silent about absent jobs", func() {
+				agentApplier = applier.NewConcreteApplier(jobApplier, packageApplier, logRotateDelegate,
+					systemdCapableSupervisor{jobSupervisor}, boshdirs.NewProvider("/fake-base-dir"), settingsService.GetSettings(), logger)
+
+				Expect(agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: jobs})).To(Succeed())
+
+				Expect(logger.WarnCallCount()).To(Equal(1))
+				_, message, args := logger.WarnArgsForCall(0)
+				Expect(fmt.Sprintf(message, args...)).To(Equal("job web starts_after db, but db is not supervised by bpm on this VM; the ordering is ignored"))
 			})
 		})
 

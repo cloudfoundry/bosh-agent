@@ -109,7 +109,7 @@ func TestResolveStartsAfter(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := ResolveStartsAfter(test.jobs)
+			got, _, err := ResolveStartsAfter(test.jobs)
 			if test.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), test.wantError) {
 					t.Fatalf("error = %v, want %q", err, test.wantError)
@@ -128,5 +128,36 @@ func TestResolveStartsAfter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResolveStartsAfterReportsPresentJobsNotSupervisedByBPM(t *testing.T) {
+	bpm := func(name string, startsAfter ...string) models.Job {
+		return models.Job{Name: name, SchemaVersion: "2.0", Supervisor: "bpm", StartsAfter: startsAfter}
+	}
+	jobs := []models.Job{
+		bpm("web", "db", "legacy", "absent", "cache", "none-job"),
+		bpm("cache"),
+		{Name: "db", SchemaVersion: "2.0", Supervisor: "monit"},
+		{Name: "legacy"},
+		{Name: "none-job", SchemaVersion: "2.0", Supervisor: "none"},
+		{Name: "monit-job", SchemaVersion: "2.0", Supervisor: "monit", StartsAfter: []string{"cache", "db"}},
+	}
+
+	got, ignored, err := ResolveStartsAfter(jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got["web"], ",") != "cache" {
+		t.Fatalf("resolved = %v", got)
+	}
+	want := []IgnoredStartsAfter{{Job: "web", Dependency: "db"}, {Job: "web", Dependency: "legacy"}, {Job: "web", Dependency: "none-job"}}
+	if len(ignored) != len(want) {
+		t.Fatalf("ignored = %v, want %v", ignored, want)
+	}
+	for i := range want {
+		if ignored[i] != want[i] {
+			t.Fatalf("ignored = %v, want %v", ignored, want)
+		}
 	}
 }

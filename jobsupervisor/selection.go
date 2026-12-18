@@ -44,23 +44,50 @@ func RebootHookJobs(jobs []models.Job) ([]models.Job, error) {
 	return result, nil
 }
 
+// IgnoredStartsAfter is a starts_after entry of a bpm job naming a job that is
+// present on the instance but not supervised by bpm, so the ordering is dropped.
+type IgnoredStartsAfter struct {
+	Job        string
+	Dependency string
+}
+
 // ResolveStartsAfter resolves the starts_after the Director and CLI pass as
 // declared for a VM whose supervisor: bpm jobs run under systemd. On
 // legacy platforms every job falls back to Monit and starts_after is unused.
 // It returns, for each systemd job with dependencies left, the systemd jobs
-// it starts after.
-func ResolveStartsAfter(jobs []models.Job) (map[string][]string, error) {
+// it starts after, and the dependencies dropped because the named job is
+// present but supervised by Monit or by nothing. Jobs absent from the
+// instance are dropped silently.
+func ResolveStartsAfter(jobs []models.Job) (map[string][]string, []IgnoredStartsAfter, error) {
 	declared := make(map[string][]string)
+	present := make(map[string]bool)
 	for _, job := range jobs {
+		present[job.Name] = true
 		supervisor, err := ResolveJobSupervisor(job.SchemaVersion, job.Supervisor)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if supervisor == "bpm" {
 			declared[job.Name] = job.StartsAfter
 		}
 	}
-	return resolveStartsAfter(declared)
+	var ignored []IgnoredStartsAfter
+	for _, job := range jobs {
+		dependencies, isBPM := declared[job.Name]
+		if !isBPM {
+			continue
+		}
+		for _, dependency := range dependencies {
+			if _, bpm := declared[dependency]; !bpm && present[dependency] {
+				ignored = append(ignored, IgnoredStartsAfter{Job: job.Name, Dependency: dependency})
+			}
+		}
+	}
+	resolved, err := resolveStartsAfter(declared)
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolved, ignored, nil
 }
 
 // resolveStartsAfter applies the starts_after rules to declared, keyed by the jobs
