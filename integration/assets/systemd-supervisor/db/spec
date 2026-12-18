@@ -6,6 +6,6 @@ templates:
   bpm.yml: config/bpm.yml
   proc.sh: bin/proc
   ready.sh: bin/ready
-  pre-start.sh: bin/pre-start.sh
+  pre-start.sh: bin/pre-start
 packages: []
 properties: {}
