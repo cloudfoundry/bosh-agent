@@ -210,6 +210,7 @@ func applySystemdJobs(jobNames ...string) {
 		},
 	})
 	Expect(err).NotTo(HaveOccurred())
+	Expect(testEnvironment.AgentClient.RunScript("pre-start", map[string]interface{}{})).To(Succeed())
 }
 
 func remoteCommand(command string) (string, error) {
