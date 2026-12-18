@@ -6,5 +6,6 @@ processes:
   additional_volumes:
   - path: /var/vcap/data/systemd-supervisor
     writable: true
+    shared: true
   env: {READY_AFTER: "5"}
   ready_check: {executable: /var/vcap/jobs/db/bin/ready, args: [db, db]}
