@@ -415,7 +415,9 @@ func (s *systemdJobSupervisor) Stop() error {
 	if err := s.fs.WriteFileString(s.stopIntentPath(), "stopped"); err != nil {
 		return bosherr.WrapError(err, "Persisting systemd stop intent")
 	}
-	if _, _, _, err := s.runner.RunCommand("systemctl", "stop", systemdJobsTarget); err != nil {
+	stopArgs := append([]string{"stop"}, s.units()...)
+	stopArgs = append(stopArgs, systemdJobsTarget)
+	if _, _, _, err := s.runner.RunCommand("systemctl", stopArgs...); err != nil {
 		return bosherr.WrapError(err, "Stopping systemd jobs target")
 	}
 	return nil
@@ -635,9 +637,13 @@ func (s *systemdJobSupervisor) observeRestarts(states map[string]systemdUnitStat
 		if state.restarts == "" {
 			continue
 		}
-		if previous, found := previousCounts[unit]; found && previous != state.restarts {
-			state.restarted = true
-			states[unit] = state
+		if previous, found := previousCounts[unit]; found {
+			previousCount, previousErr := strconv.Atoi(previous)
+			currentCount, currentErr := strconv.Atoi(state.restarts)
+			if previousErr != nil || currentErr != nil || currentCount > previousCount {
+				state.restarted = true
+				states[unit] = state
+			}
 		}
 		previousCounts[unit] = state.restarts
 	}

@@ -445,6 +445,7 @@ func TestSystemdSupervisorReportsRestartObservedBetweenPolls(t *testing.T) {
 	for _, count := range []string{"0", "1", "1"} {
 		runner.AddCmdResult(command, fakesys.FakeCmdResult{Stdout: "Id=" + unit + "\nActiveState=active\nSubState=running\nJob=\nNRestarts=" + count + "\n"})
 	}
+	runner.AddCmdResult(command, fakesys.FakeCmdResult{Stdout: "Id=" + unit + "\nActiveState=active\nSubState=running\nJob=\nNRestarts=0\n"})
 	if got := supervisor.Status(); got != "running" {
 		t.Fatalf("initial active process status = %q", got)
 	}
@@ -454,6 +455,32 @@ func TestSystemdSupervisorReportsRestartObservedBetweenPolls(t *testing.T) {
 	if got := supervisor.Status(); got != "running" {
 		t.Fatalf("recovered active process status = %q", got)
 	}
+	if got := supervisor.Status(); got != "running" {
+		t.Fatalf("status after systemd restart counter reset = %q, want running", got)
+	}
+}
+
+func TestSystemdSupervisorStopExplicitlyStopsEveryUnit(t *testing.T) {
+	fs := fakesys.NewFakeFileSystem()
+	runner := fakesys.NewFakeCmdRunner()
+	config := "/jobs/api/config/bpm.yml"
+	if err := fs.WriteFileString(config, "processes:\n- name: server\n"); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := NewSystemdJobSupervisor(fs, runner, boshlog.NewLogger(boshlog.LevelNone), boshdir.NewProvider("/var/vcap"))
+	if err := supervisor.AddJob("api", 0, config); err != nil {
+		t.Fatal(err)
+	}
+	if err := supervisor.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	want := "systemctl stop bosh-job-api.server.service bosh-jobs.target"
+	for _, command := range runner.RunCommands {
+		if strings.Join(command, " ") == want {
+			return
+		}
+	}
+	t.Fatalf("Stop() did not explicitly stop the generated unit: commands = %#v", runner.RunCommands)
 }
 
 func TestSystemdSupervisorProcessQueryDoesNotConsumeRestartFailure(t *testing.T) {
