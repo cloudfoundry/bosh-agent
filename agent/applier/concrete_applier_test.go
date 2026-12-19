@@ -47,6 +47,20 @@ type systemdCapableSupervisor struct {
 
 func (systemdCapableSupervisor) ConfigureBPMJob(string, int, string, []string) error { return nil }
 
+// unitWritingSupervisor records the RecoverBPMJobs calls a systemd-capable supervisor receives.
+type unitWritingSupervisor struct {
+	systemdCapableSupervisor
+	recovered  [][]models.Job
+	deferStart []bool
+	err        error
+}
+
+func (s *unitWritingSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
+	s.recovered = append(s.recovered, jobs)
+	s.deferStart = append(s.deferStart, deferStart)
+	return s.err
+}
+
 func buildJob() models.Job {
 	uuidGen := boshuuid.NewGenerator()
 	uuid, err := uuidGen.Generate()
@@ -231,6 +245,34 @@ var _ = Describe("concreteApplier", func() {
 				Expect(logger.WarnCallCount()).To(Equal(1))
 				_, message, args := logger.WarnArgsForCall(0)
 				Expect(fmt.Sprintf(message, args...)).To(Equal("job web starts_after db, but db is not supervised by bpm on this VM; the ordering is ignored"))
+			})
+		})
+
+		Context("when the supervisor runs bpm jobs under systemd", func() {
+			var supervisor *unitWritingSupervisor
+			jobs := []models.Job{
+				{Name: "web", SchemaVersion: "2.0", Supervisor: "bpm"},
+				{Name: "legacy"},
+			}
+
+			BeforeEach(func() {
+				supervisor = &unitWritingSupervisor{systemdCapableSupervisor: systemdCapableSupervisor{jobSupervisor}}
+				agentApplier = applier.NewConcreteApplier(jobApplier, packageApplier, logRotateDelegate,
+					supervisor, boshdirs.NewProvider("/fake-base-dir"), settingsService.GetSettings(), logger)
+			})
+
+			It("writes the units of the applied jobs without starting them, so a pre-start script can control its own job", func() {
+				Expect(agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: jobs})).To(Succeed())
+
+				Expect(supervisor.recovered).To(Equal([][]models.Job{jobs}))
+				Expect(supervisor.deferStart).To(Equal([]bool{true}))
+			})
+
+			It("fails the apply when the units cannot be written", func() {
+				supervisor.err = errors.New("fake-unit-error")
+
+				err := agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: jobs})
+				Expect(err).To(MatchError(ContainSubstring("fake-unit-error")))
 			})
 		})
 

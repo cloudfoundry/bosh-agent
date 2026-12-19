@@ -7,6 +7,7 @@ import (
 
 	as "github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec"
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/jobs"
+	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/packages"
 	boshjobsuper "github.com/cloudfoundry/bosh-agent/v2/jobsupervisor"
 	boshsettings "github.com/cloudfoundry/bosh-agent/v2/settings"
@@ -138,6 +139,17 @@ func (a *concreteApplier) Apply(desiredApplySpec as.ApplySpec) error {
 	err = a.jobSupervisor.Reload()
 	if err != nil {
 		return bosherr.WrapError(err, "Reloading jobSupervisor")
+	}
+
+	// Units are otherwise written when jobs are configured at start, after
+	// pre-start, so a pre-start script could not use bosh-job-ctl on its own job.
+	if recoverer, ok := a.jobSupervisor.(interface {
+		RecoverBPMJobs([]models.Job, bool) error
+	}); ok {
+		err = recoverer.RecoverBPMJobs(jobs, true)
+		if err != nil {
+			return bosherr.WrapError(err, "Writing units for bpm jobs")
+		}
 	}
 
 	return a.setUpLogrotate(desiredApplySpec)
