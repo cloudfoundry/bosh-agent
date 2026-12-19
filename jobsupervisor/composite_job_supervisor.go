@@ -283,10 +283,30 @@ func (s *compositeJobSupervisor) Processes() ([]Process, error) {
 	return processes, nil
 }
 func (s *compositeJobSupervisor) MonitorJobFailures(handler JobFailureHandler) error {
-	if err := s.monit.MonitorJobFailures(handler); err != nil {
-		return err
+	return s.MonitorJobFailuresUnless(handler, nil)
+}
+
+// MonitorJobFailuresUnless runs Monit's alert server and systemd's failure
+// monitor side by side for the agent's lifetime, whatever jobs exist now:
+// the agent calls it once at startup, before a fresh VM has jobs. Both serve
+// until the agent exits; the first error is returned. planned suppresses
+// systemd alerts (Monit has its own unmonitor state).
+func (s *compositeJobSupervisor) MonitorJobFailuresUnless(handler JobFailureHandler, planned func() bool) error {
+	errs := make(chan error, 2)
+	go func() { errs <- s.monit.MonitorJobFailures(handler) }()
+	go func() {
+		if monitor, ok := s.systemd.(failureMonitor); ok {
+			errs <- monitor.MonitorJobFailuresUnless(handler, planned)
+			return
+		}
+		errs <- s.systemd.MonitorJobFailures(handler)
+	}()
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			return err
+		}
 	}
-	return s.systemd.MonitorJobFailures(handler)
+	return nil
 }
 func (s *compositeJobSupervisor) HealthRecorder(string) {}
 

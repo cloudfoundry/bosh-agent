@@ -16,8 +16,9 @@ const (
 
 // UnitState is the part of a unit's state the agent reads.
 type UnitState struct {
-	ActiveState, SubState, Job string
-	NRestarts                  int
+	ActiveState, SubState, Job, Result string
+	NRestarts                          int
+	MainPID                            int
 }
 
 // FakeSystemctl is a small stateful stand-in for systemctl behind the
@@ -34,6 +35,8 @@ type FakeSystemctl struct {
 	OnStart func(unit string) UnitState
 	// BeforeCommand runs before each command is applied.
 	BeforeCommand func(command string)
+	// AfterCommand runs after each command has produced its result.
+	AfterCommand func(command string)
 	// Fail makes commands starting with a key fail without effect.
 	Fail map[string]error
 }
@@ -113,6 +116,11 @@ func (f *FakeSystemctl) expand(names []string) []string {
 
 func (f *FakeSystemctl) RunCommand(name string, args ...string) (string, string, int, error) {
 	command := strings.Join(append([]string{name}, args...), " ")
+	defer func() {
+		if f.AfterCommand != nil {
+			f.AfterCommand(command)
+		}
+	}()
 	if f.BeforeCommand != nil {
 		f.BeforeCommand(command)
 	}
@@ -167,7 +175,7 @@ func (f *FakeSystemctl) RunCommand(name string, args ...string) (string, string,
 		var out strings.Builder
 		for _, unit := range names {
 			state := f.State(unit)
-			fmt.Fprintf(&out, "Id=%s\nActiveState=%s\nSubState=%s\nJob=%s\nNRestarts=%d\n\n", unit, state.ActiveState, state.SubState, state.Job, state.NRestarts)
+			fmt.Fprintf(&out, "Id=%s\nActiveState=%s\nSubState=%s\nJob=%s\nNRestarts=%d\nMainPID=%d\nResult=%s\n\n", unit, state.ActiveState, state.SubState, state.Job, state.NRestarts, state.MainPID, state.Result)
 		}
 		return out.String(), "", 0, nil
 	}

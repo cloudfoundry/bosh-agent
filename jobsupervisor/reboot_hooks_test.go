@@ -9,6 +9,7 @@ import (
 	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 	fakesys "github.com/cloudfoundry/bosh-utils/system/fakes"
 
+	boshalert "github.com/cloudfoundry/bosh-agent/v2/agent/alert"
 	"github.com/cloudfoundry/bosh-agent/v2/jobsupervisor"
 	"github.com/cloudfoundry/bosh-agent/v2/jobsupervisor/fakes"
 	boshdir "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
@@ -196,5 +197,66 @@ func TestDetectRebootComparesThePersistedKernelBootID(t *testing.T) {
 	}
 	if rebooted, err := jobsupervisor.DetectReboot(fs, dirs, bootIDPath); err != nil || rebooted {
 		t.Fatalf("agent restart after a reboot reran the reboot sequence: %v %v", rebooted, err)
+	}
+}
+
+type suppressibleMonitor struct {
+	*fakes.FakeJobSupervisor
+	planned chan func() bool
+}
+
+func (m *suppressibleMonitor) MonitorJobFailuresUnless(_ jobsupervisor.JobFailureHandler, planned func() bool) error {
+	m.planned <- planned
+	return nil
+}
+
+// The reboot sequence is a planned start: the wrapper has systemd's failure
+// monitor hold alerts while it runs.
+func TestWrapperSuppressesSystemdFailureAlertsDuringTheRebootSequence(t *testing.T) {
+	delegate := &suppressibleMonitor{FakeJobSupervisor: fakes.NewFakeJobSupervisor(), planned: make(chan func() bool, 1)}
+	wrapper := jobsupervisor.NewWrapperJobSupervisor(delegate, fakesys.NewFakeFileSystem(), boshdir.NewProvider("/var/vcap"), boshlog.NewLogger(boshlog.LevelNone))
+	if err := wrapper.MonitorJobFailures(func(boshalert.MonitAlert) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	var planned func() bool
+	select {
+	case planned = <-delegate.planned:
+	default:
+		t.Fatal("wrapper did not pass a planned-change predicate to the failure monitor")
+	}
+	if planned() {
+		t.Fatal("no reboot sequence, yet alerts are suppressed")
+	}
+	release := make(chan struct{})
+	done := wrapper.(interface {
+		StartRebootHooks(func(string) error) <-chan struct{}
+	}).StartRebootHooks(func(string) error {
+		<-release
+		return nil
+	})
+	if !planned() {
+		t.Fatal("alerts must be suppressed while the reboot sequence runs")
+	}
+	close(release)
+	<-done
+	if planned() {
+		t.Fatal("alerts still suppressed after the reboot sequence")
+	}
+}
+
+func TestWrapperSuppressesFailurePollAfterRebootSequenceFinishesBetweenPolls(t *testing.T) {
+	delegate := &suppressibleMonitor{FakeJobSupervisor: fakes.NewFakeJobSupervisor(), planned: make(chan func() bool, 1)}
+	wrapper := jobsupervisor.NewWrapperJobSupervisor(delegate, fakesys.NewFakeFileSystem(), boshdir.NewProvider("/var/vcap"), boshlog.NewLogger(boshlog.LevelNone))
+	if err := wrapper.MonitorJobFailures(func(boshalert.MonitAlert) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	planned := <-delegate.planned
+	done := wrapper.(rebootStarter).StartRebootHooks(func(string) error { return nil })
+	<-done
+	if !planned() {
+		t.Fatal("the first poll after a completed reboot sequence was not suppressed")
+	}
+	if planned() {
+		t.Fatal("the completed reboot sequence suppressed more than one poll")
 	}
 }
