@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"code.cloudfoundry.org/clock"
@@ -21,6 +22,7 @@ import (
 	boshas "github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec"
 	boshbc "github.com/cloudfoundry/bosh-agent/v2/agent/applier/bundlecollection"
 	boshaj "github.com/cloudfoundry/bosh-agent/v2/agent/applier/jobs"
+	boshmodels "github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	boshap "github.com/cloudfoundry/bosh-agent/v2/agent/applier/packages"
 	boshagentblobstore "github.com/cloudfoundry/bosh-agent/v2/agent/blobstore"
 	"github.com/cloudfoundry/bosh-agent/v2/agent/bootonce"
@@ -108,7 +110,6 @@ func (app *app) Setup(opts Options) error {
 		app.platform.GetFs(),
 		specFilePath,
 	)
-
 	boot := boshagent.NewBootstrap(
 		app.platform,
 		app.dirProvider,
@@ -116,9 +117,11 @@ func (app *app) Setup(opts Options) error {
 		specService,
 		app.logger,
 	)
-
 	if err = boot.Run(); err != nil {
 		return bosherr.WrapError(err, "Running bootstrap")
+	}
+	if err = app.linkJobCtl(); err != nil {
+		return bosherr.WrapError(err, "Linking bosh-job-ctl")
 	}
 
 	// For storing large non-sensitive blobs
@@ -167,6 +170,10 @@ func (app *app) Setup(opts Options) error {
 	if err != nil {
 		return bosherr.WrapError(err, "Getting job supervisor")
 	}
+	startRebootHooks, err := recoverJobs(app.fs, app.dirProvider, specService, specFilePath, kernelBootIDPath, jobSupervisor, app.logger)
+	if err != nil {
+		return err
+	}
 
 	notifier := boshnotif.NewNotifier(mbusHandler)
 
@@ -205,6 +212,10 @@ func (app *app) Setup(opts Options) error {
 		timeService,
 		app.logger,
 	)
+
+	if startRebootHooks != nil {
+		startRebootHooks(jobScriptProvider)
+	}
 
 	actionFactory := boshaction.NewFactory(
 		settingsService,
@@ -252,6 +263,85 @@ func (app *app) Setup(opts Options) error {
 	)
 
 	return nil
+}
+
+const kernelBootIDPath = "/proc/sys/kernel/random/boot_id"
+
+// recoverJobs restores systemd jobs after bootstrap. On a reboot (a new kernel
+// boot ID) of an instance with a committed spec and no Director stop intent,
+// it leaves starting jobs to the reboot sequence and returns a function
+// that launches that sequence in the background once scripts can run.
+func recoverJobs(
+	fs boshsys.FileSystem,
+	dirProvider boshdirs.Provider,
+	specService boshas.V1Service,
+	specFilePath, bootIDPath string,
+	jobSupervisor boshjobsuper.JobSupervisor,
+	logger boshlog.Logger,
+) (func(boshscript.JobScriptProvider), error) {
+	rebooted, err := boshjobsuper.DetectReboot(fs, dirProvider, bootIDPath)
+	if err != nil {
+		return nil, bosherr.WrapError(err, "Detecting reboot")
+	}
+	if !fs.FileExists(specFilePath) {
+		return nil, nil
+	}
+	currentSpec, err := specService.Get()
+	if err != nil {
+		return nil, bosherr.WrapError(err, "Getting current spec for job recovery")
+	}
+	jobs := currentSpec.Jobs()
+	runRebootHooks := rebooted && !boshjobsuper.DirectorStopped(fs, dirProvider)
+	if recoverer, ok := jobSupervisor.(interface {
+		RecoverBPMJobs([]boshmodels.Job, bool) error
+	}); ok {
+		if err := recoverer.RecoverBPMJobs(jobs, runRebootHooks); err != nil {
+			logger.Error("app", "Recovering systemd jobs: %s", err)
+		}
+	}
+	// Monit restores a `monit stop` from its own state file across a reboot,
+	// but bosh-job-ctl local stops are cleared at boot, so start every
+	// Monit job unless the Director stopped the instance. The agent isn't on
+	// NATS yet, so no Director action can race this. A failure is logged, not
+	// fatal: agent startup must not depend on Monit, the jobs then report
+	// failing, and a Director start repairs them.
+	if monitStarter, ok := jobSupervisor.(interface{ StartMonitJobs() error }); ok && runRebootHooks {
+		if err := monitStarter.StartMonitJobs(); err != nil {
+			logger.Error("app", "Starting Monit jobs after reboot: %s", err)
+		}
+	}
+	starter, ok := jobSupervisor.(interface {
+		StartRebootHooks(func(string) error) <-chan struct{}
+	})
+	if !runRebootHooks || !ok {
+		return nil, nil
+	}
+	// Hooks rerun for every schema_version >= 2 job, but only systemd jobs
+	// wait for the pre-start barrier: v2 jobs with supervisor: monit are
+	// already started by Monit restoring its state (and by StartMonitJobs
+	// above), so their pre-start can run after their processes start.
+	hookJobs, err := boshjobsuper.RebootHookJobs(jobs)
+	if err != nil {
+		return nil, err
+	}
+	return func(scriptProvider boshscript.JobScriptProvider) {
+		starter.StartRebootHooks(func(scriptName string) error {
+			return boshaction.RunJobScripts(scriptProvider, hookJobs, scriptName, nil)
+		})
+	}, nil
+}
+
+// linkJobCtl installs /var/vcap/bosh/bin/bosh-job-ctl as a link to the agent
+// binary, which dispatches on its name, so stemcells need no extra install step.
+func (app *app) linkJobCtl() error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	agentBinary := filepath.Join(app.dirProvider.BoshBinDir(), "bosh-agent")
+	if !app.fs.FileExists(agentBinary) {
+		return nil
+	}
+	return app.fs.Symlink(agentBinary, filepath.Join(app.dirProvider.BoshBinDir(), "bosh-job-ctl"))
 }
 
 func (app *app) Run() error {
@@ -315,6 +405,7 @@ func (app *app) buildApplierAndCompiler(
 		jobSupervisor,
 		dirProvider,
 		settings,
+		app.logger,
 	)
 
 	cmdRunner := boshrunner.NewFileLoggingCmdRunner(

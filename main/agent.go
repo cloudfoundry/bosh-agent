@@ -85,6 +85,8 @@ func main() {
 	case "bosh-enable-monit-access":
 		firewall.EnableMonitAccess(logger, "enable-monit-access")
 		return
+	case "bosh-job-ctl":
+		os.Exit(runJobCtl(os.Args[1:]))
 	}
 
 	if len(os.Args) > 1 {

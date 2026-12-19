@@ -3,6 +3,7 @@
 package jobsupervisor
 
 import (
+	"strings"
 	"time"
 
 	"code.cloudfoundry.org/clock"
@@ -48,13 +49,38 @@ func NewProvider(
 		platform.GetServiceManager(),
 	)
 
+	jobSupervisor := JobSupervisor(NewWrapperJobSupervisor(monitJobSupervisor, fs, dirProvider, logger))
+	if supportsSystemdJobs(fs) {
+		systemdSupervisor := NewSystemdJobSupervisor(fs, runner, logger, dirProvider)
+		compositeSupervisor := NewCompositeJobSupervisor(monitJobSupervisor, systemdSupervisor, logger)
+		jobSupervisor = NewWrapperJobSupervisor(compositeSupervisor, fs, dirProvider, logger)
+	}
+
 	return Provider{
 		supervisors: map[string]JobSupervisor{
-			"monit":      NewWrapperJobSupervisor(monitJobSupervisor, fs, dirProvider, logger),
+			"monit":      jobSupervisor,
 			"dummy":      NewDummyJobSupervisor(),
 			"dummy-nats": NewDummyNatsJobSupervisor(handler),
 		},
 	}
+}
+
+func supportsSystemdJobs(fs interface{ ReadFileString(string) (string, error) }) bool {
+	contents, err := fs.ReadFileString("/etc/os-release")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(contents, "\n") {
+		key, value, found := strings.Cut(line, "=")
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
+		if found && strings.TrimSpace(key) == "VERSION_CODENAME" && value == "resolute" {
+			return true
+		}
+	}
+	return false
 }
 
 func (p Provider) Get(name string) (supervisor JobSupervisor, err error) {

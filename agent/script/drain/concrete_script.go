@@ -1,6 +1,7 @@
 package drain
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +16,9 @@ import (
 
 type ConcreteScript struct {
 	fs     boshsys.FileSystem
-	runner boshsys.CmdRunner
+	runner interface {
+		RunComplexCommandAsync(boshsys.Command) (boshsys.Process, error)
+	}
 
 	tag    string
 	path   string
@@ -30,7 +33,9 @@ type ConcreteScript struct {
 
 func NewConcreteScript(
 	fs boshsys.FileSystem,
-	runner boshsys.CmdRunner,
+	runner interface {
+		RunComplexCommandAsync(boshsys.Command) (boshsys.Process, error)
+	},
 	tag string,
 	path string,
 	params ScriptParams,
@@ -149,10 +154,14 @@ func (s ConcreteScript) runOnce(params ScriptParams) (int, error) {
 	if result.Error != nil && result.ExitStatus == -1 {
 		return 0, bosherr.WrapError(result.Error, "Running drain script")
 	}
+	if result.ExitStatus != 0 {
+		output := strings.TrimSpace(strings.TrimSpace(result.Stdout) + "\n" + strings.TrimSpace(result.Stderr))
+		return 0, bosherr.Error(fmt.Sprintf("Drain script exited with status %d: %s", result.ExitStatus, output))
+	}
 
 	value, err := strconv.Atoi(strings.TrimSpace(result.Stdout))
 	if err != nil {
-		return 0, bosherr.WrapError(err, "Script did not return a signed integer")
+		return 0, bosherr.WrapErrorf(err, "Script did not return a signed integer (output %q)", strings.TrimSpace(result.Stdout))
 	}
 
 	return value, nil

@@ -77,6 +77,18 @@ func init() { //nolint:gochecknoinits
 				boshassert.MatchesJSONBytes(GinkgoT(), newSpec, specPathStats.Content)
 			})
 
+			It("preserves supervision fields through a Set/Get round trip", func() {
+				Expect(fs.WriteFileString(specPath, `{"job":{"templates":[{"name":"api","version":"1","supervisor":"bpm","schema_version":"2.0","starts_after":["db"]}]}}`)).To(Succeed())
+				loaded, err := service.Get()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(service.Set(loaded)).To(Succeed())
+				contents, err := fs.ReadFileString(specPath)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(contents).To(ContainSubstring(`"supervisor":"bpm"`))
+				Expect(contents).To(ContainSubstring(`"schema_version":"2.0"`))
+				Expect(contents).To(ContainSubstring(`"starts_after":["db"]`))
+			})
+
 			It("returns error if writing spec to filesystem errs", func() {
 				fs.WriteFileError = errors.New("fake-write-error")
 

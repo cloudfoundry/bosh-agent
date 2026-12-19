@@ -220,6 +220,19 @@ var _ = Describe("monitJobSupervisor", func() {
 		})
 	})
 
+	Describe("StartMonitJobs", func() {
+		It("starts each monit service in group vcap and keeps the stopped file", func() {
+			client.ServicesInGroupServices = []string{"fake-service", "other-service"}
+			Expect(fs.WriteFileString("/var/vcap/monit/stopped", "")).To(Succeed())
+
+			Expect(monit.(interface{ StartMonitJobs() error }).StartMonitJobs()).To(Succeed())
+
+			Expect(client.ServicesInGroupName).To(Equal("vcap"))
+			Expect(client.StartServiceNames).To(Equal([]string{"fake-service", "other-service"}))
+			Expect(fs.FileExists("/var/vcap/monit/stopped")).To(BeTrue())
+		})
+	})
+
 	Describe("Stop", func() {
 		It("stop stops each monit service in group vcap", func() {
 			client.ServicesInGroupServices = []string{"fake-service"}

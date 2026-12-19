@@ -7,6 +7,7 @@ import (
 	boshlog "github.com/cloudfoundry/bosh-utils/logger"
 
 	boshas "github.com/cloudfoundry/bosh-agent/v2/agent/applier/applyspec"
+	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 	boshscript "github.com/cloudfoundry/bosh-agent/v2/agent/script"
 )
 
@@ -57,15 +58,21 @@ func (a RunScriptAction) Run(scriptName string, options RunScriptOptions) (map[s
 		return emptyResults, bosherr.WrapError(err, "Getting current spec")
 	}
 
-	scripts := make([]boshscript.Script, 0, len(currentSpec.Jobs()))
-	for _, job := range currentSpec.Jobs() {
-		script := a.scriptProvider.NewScript(job.BundleName(), scriptName, options.Env)
+	return emptyResults, RunJobScripts(a.scriptProvider, currentSpec.Jobs(), scriptName, options.Env)
+}
+
+// RunJobScripts runs scriptName for each of jobs in parallel, with the job log
+// locations and environment the run_script action uses.
+func RunJobScripts(scriptProvider boshscript.JobScriptProvider, jobs []models.Job, scriptName string, env map[string]string) error {
+	scripts := make([]boshscript.Script, 0, len(jobs))
+	for _, job := range jobs {
+		script := scriptProvider.NewScript(job.BundleName(), scriptName, env)
 		scripts = append(scripts, script)
 	}
 
-	parallelScript := a.scriptProvider.NewParallelScript(scriptName, scripts)
+	parallelScript := scriptProvider.NewParallelScript(scriptName, scripts)
 
-	return emptyResults, parallelScript.Run()
+	return parallelScript.Run()
 }
 
 func (a RunScriptAction) Resume() (interface{}, error) {

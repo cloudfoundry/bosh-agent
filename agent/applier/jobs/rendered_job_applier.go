@@ -157,6 +157,14 @@ func (s *renderedJobApplier) applyPackages(job models.Job) error {
 func (s *renderedJobApplier) Configure(job models.Job, jobIndex int) (err error) {
 	s.logger.Debug(logTag, "Configuring job %v with index %d", job, jobIndex)
 
+	supervisor, err := boshjobsuper.ResolveJobSupervisor(job.SchemaVersion, job.Supervisor)
+	if err != nil {
+		return err
+	}
+	if supervisor == "none" {
+		return nil
+	}
+
 	jobBundle, err := s.jobsBc.Get(job)
 	if err != nil {
 		err = bosherr.WrapError(err, "Getting job bundle")
@@ -170,6 +178,20 @@ func (s *renderedJobApplier) Configure(job models.Job, jobIndex int) (err error)
 	}
 
 	monitFilePath := path.Join(jobDir, "monit")
+	if supervisor == "bpm" {
+		bpmConfigPath := path.Join(jobDir, "config", "bpm.yml")
+		if configurer, ok := s.jobSupervisor.(interface {
+			ConfigureBPMJob(string, int, string, []string) error
+		}); ok {
+			if !s.fs.FileExists(bpmConfigPath) {
+				return bosherr.Errorf("Job %s has supervisor bpm but no config/bpm.yml", job.Name)
+			}
+			return configurer.ConfigureBPMJob(job.Name, jobIndex, bpmConfigPath, job.StartsAfter)
+		}
+		if !s.fs.FileExists(monitFilePath) {
+			return bosherr.Errorf("Job %s requests supervisor bpm, which is unsupported on this platform, and has no Monit compatibility file", job.Name)
+		}
+	}
 	if s.fs.FileExists(monitFilePath) {
 		err = s.jobSupervisor.AddJob(job.Name, jobIndex, monitFilePath)
 		if err != nil {
