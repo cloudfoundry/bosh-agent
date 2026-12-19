@@ -1,0 +1,4 @@
+processes:
+- name: legacy
+  executable: /var/vcap/jobs/legacy/bin/proc
+  args: [legacy, legacy]

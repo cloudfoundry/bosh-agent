@@ -1,0 +1,3 @@
+#!/bin/bash
+test -e /var/vcap/data/$1/$2.ready || exit 1
+touch /var/vcap/data/systemd-supervisor/db.ready
