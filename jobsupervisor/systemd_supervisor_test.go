@@ -473,7 +473,7 @@ func TestSystemdSupervisorReportsRestartObservedBetweenPolls(t *testing.T) {
 		t.Fatal(err)
 	}
 	unit := systemdUnitName("api", "web")
-	command := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts " + unit
+	command := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts -p MainPID " + unit
 	for _, count := range []string{"0", "1", "1"} {
 		runner.AddCmdResult(command, fakesys.FakeCmdResult{Stdout: "Id=" + unit + "\nActiveState=active\nSubState=running\nJob=\nNRestarts=" + count + "\n"})
 	}
@@ -575,7 +575,7 @@ func TestSystemdSupervisorProcessQueryDoesNotConsumeRestartFailure(t *testing.T)
 		t.Fatal(err)
 	}
 	unit := systemdUnitName("api", "web")
-	command := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts " + unit
+	command := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts -p MainPID " + unit
 	for _, count := range []string{"0", "1", "1"} {
 		runner.AddCmdResult(command, fakesys.FakeCmdResult{Stdout: "Id=" + unit + "\nActiveState=active\nSubState=running\nJob=\nNRestarts=" + count + "\n"})
 	}
@@ -621,7 +621,7 @@ func TestSystemdSupervisorLifecycleStatus(t *testing.T) {
 				t.Fatal(err)
 			}
 			unit := systemdUnitName("api", "web")
-			show := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts " + unit
+			show := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts -p MainPID " + unit
 			runner.AddCmdResult(show, fakesys.FakeCmdResult{Stdout: "Id=" + unit + "\nActiveState=" + test.active + "\nSubState=" + test.sub + "\nJob=" + test.job + "\nNRestarts=0\n"})
 			runner.AddCmdResult("systemctl list-jobs --no-legend --plain", fakesys.FakeCmdResult{Stdout: test.jobs})
 			if got := supervisor.Status(); got != test.want {
@@ -677,7 +677,7 @@ func TestSystemdSupervisorStatusAggregatesEveryUnit(t *testing.T) {
 				t.Fatal(err)
 			}
 			unitA, unitB := systemdUnitName("api", "a"), systemdUnitName("api", "b")
-			show := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts " + unitA + " " + unitB
+			show := "systemctl show -p Id -p ActiveState -p SubState -p Job -p NRestarts -p MainPID " + unitA + " " + unitB
 			stdout := "Id=" + unitA + "\nActiveState=" + test.a.active + "\nSubState=" + test.a.sub + "\nJob=\nNRestarts=0\n\n" +
 				"Id=" + unitB + "\nActiveState=" + test.b.active + "\nSubState=" + test.b.sub + "\nJob=\nNRestarts=0\n"
 			runner.AddCmdResult(show, fakesys.FakeCmdResult{Stdout: stdout})
