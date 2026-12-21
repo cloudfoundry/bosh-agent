@@ -34,6 +34,7 @@ type lifecycle struct {
 	dirs      boshdir.Provider
 	jobs      []models.Job
 	sup       jobsupervisor.JobSupervisor
+	systemd   jobsupervisor.JobSupervisor
 
 	mu     sync.Mutex
 	events []string
@@ -74,8 +75,8 @@ func (l *lifecycle) takeEvents() []string {
 
 // newAgent models a new agent process: fresh in-memory supervisor state.
 func (l *lifecycle) newAgent() {
-	systemd := jobsupervisor.NewSystemdJobSupervisor(l.fs, l.systemctl, boshlog.NewLogger(boshlog.LevelNone), l.dirs)
-	l.sup = jobsupervisor.NewWrapperJobSupervisor(systemd, l.fs, l.dirs, boshlog.NewLogger(boshlog.LevelNone))
+	l.systemd = jobsupervisor.NewSystemdJobSupervisor(l.fs, l.systemctl, boshlog.NewLogger(boshlog.LevelNone), l.dirs)
+	l.sup = jobsupervisor.NewWrapperJobSupervisor(l.systemd, l.fs, l.dirs, boshlog.NewLogger(boshlog.LevelNone))
 }
 
 func (l *lifecycle) must(err error) {

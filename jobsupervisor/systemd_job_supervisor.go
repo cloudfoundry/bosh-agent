@@ -634,8 +634,7 @@ func (s *systemdJobSupervisor) Processes() ([]Process, error) {
 	return result, nil
 }
 
-func (s *systemdJobSupervisor) MonitorJobFailures(_ JobFailureHandler) error { return nil }
-func (s *systemdJobSupervisor) HealthRecorder(string)                        {}
+func (s *systemdJobSupervisor) HealthRecorder(string) {}
 
 // RemoveAllJobs forgets the configured jobs without stopping their units or
 // removing their files, as the Monit supervisor's RemoveAllJobs leaves
