@@ -410,6 +410,37 @@ var _ = Describe("renderedJobApplier", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(len(jobSupervisor.AddJobArgs)).To(Equal(0))
 		})
+
+		It("does not register a job with supervisor none", func() {
+			job, bundle := buildJob(jobsBc)
+			job.Supervisor = "none"
+			bundle.GetDirPath = "/path/to/job"
+			Expect(fs.WriteFileString("/path/to/job/monit", "some conf")).To(Succeed())
+
+			Expect(applier.Configure(job, 0)).To(Succeed())
+			Expect(jobSupervisor.AddJobArgs).To(BeEmpty())
+		})
+
+		It("rejects unknown supervisor values", func() {
+			job, _ := buildJob(jobsBc)
+			job.Supervisor = "mystery"
+
+			err := applier.Configure(job, 0)
+			Expect(err).To(MatchError(ContainSubstring(`unknown supervisor "mystery"`)))
+		})
+
+		It("uses Monit compatibility files for BPM jobs on unsupported platforms", func() {
+			job, bundle := buildJob(jobsBc)
+			job.Supervisor = "bpm"
+			job.SchemaVersion = "2.0"
+			bundle.GetDirPath = "/path/to/job"
+			Expect(fs.WriteFileString("/path/to/job/monit", "legacy conf")).To(Succeed())
+
+			Expect(applier.Configure(job, 0)).To(Succeed())
+			Expect(jobSupervisor.AddJobArgs).To(ConsistOf(fakejobsuper.AddJobArgs{
+				Name: job.Name, Index: 0, ConfigPath: "/path/to/job/monit",
+			}))
+		})
 	})
 
 	Describe("KeepOnly", func() {
