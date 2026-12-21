@@ -6,6 +6,7 @@ import (
 
 	bosherr "github.com/cloudfoundry/bosh-utils/errors"
 	boshcmd "github.com/cloudfoundry/bosh-utils/fileutil"
+	boshsys "github.com/cloudfoundry/bosh-utils/system"
 
 	boshdirs "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
 )
@@ -14,16 +15,22 @@ type logsTarProvider struct {
 	compressor  boshcmd.Compressor
 	copier      boshcmd.Copier
 	settingsDir boshdirs.Provider
+	fs          boshsys.FileSystem
+	runner      boshsys.CmdRunner
 }
 
 func NewLogsTarProvider(
 	compressor boshcmd.Compressor,
 	copier boshcmd.Copier,
-	settingsDir boshdirs.Provider) LogsTarProvider {
+	settingsDir boshdirs.Provider,
+	fs boshsys.FileSystem,
+	runner boshsys.CmdRunner) LogsTarProvider {
 	return logsTarProvider{
 		compressor:  compressor,
 		copier:      copier,
 		settingsDir: settingsDir,
+		fs:          fs,
+		runner:      runner,
 	}
 }
 
@@ -44,6 +51,15 @@ func (l logsTarProvider) Get(logTypes string, filters []string) (string, error) 
 		if logType == "agent" {
 			directoriesAndPrefixes = append(directoriesAndPrefixes,
 				boshcmd.DirToCopy{Dir: l.settingsDir.AgentLogsDir(), Prefix: ""})
+			diagnostics, err := l.systemdDiagnostics()
+			if err != nil {
+				return "", err
+			}
+			if diagnostics != "" {
+				defer l.fs.RemoveAll(diagnostics) //nolint:errcheck
+				directoriesAndPrefixes = append(directoriesAndPrefixes,
+					boshcmd.DirToCopy{Dir: diagnostics, Prefix: "systemd-jobs"})
+			}
 			continue
 		}
 		if logType == "system" {
