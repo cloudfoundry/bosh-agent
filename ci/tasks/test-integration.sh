@@ -57,6 +57,14 @@ ssh-keyscan -H "${JUMPBOX_IP}" >> ~/.ssh/known_hosts 2>/dev/null
 ssh "${JUMPBOX_USERNAME}@${JUMPBOX_IP}" "ssh-keyscan -H ${agent_ip}" >> ~/.ssh/known_hosts 2>/dev/null
 ssh_command="ssh ${agent_ip}"
 
+if [[ -d "${CONCOURSE_ROOT}/bpm-bin" ]]; then
+  ${ssh_command} "sudo mkdir -p /usr/bin /var/vcap/bosh/bpm-bin"
+  copy_to_remote_host "${CONCOURSE_ROOT}/bpm-bin/bpm" /usr/bin/bpm
+  copy_to_remote_host "${CONCOURSE_ROOT}/bpm-bin/runc" /var/vcap/bosh/bpm-bin/runc
+  copy_to_remote_host "${CONCOURSE_ROOT}/bpm-bin/tini" /var/vcap/bosh/bpm-bin/tini
+  ${ssh_command} "sudo chmod 755 /usr/bin/bpm /var/vcap/bosh/bpm-bin/runc /var/vcap/bosh/bpm-bin/tini"
+fi
+
 pushd "${bosh_agent_dir}"
   echo -e "\n Building agent..."
   GOARCH=amd64 GOOS=linux bin/build
@@ -106,7 +114,11 @@ IdentityFile ${jumpbox_key_path}
 " > integration/ssh-config
 
   export AGENT_IP="${agent_ip}"
-  go run github.com/onsi/ginkgo/v2/ginkgo --trace integration
+  ginkgo_args=(--trace)
+  if [[ -n "${GINKGO_LABEL_FILTER:-}" ]]; then
+    ginkgo_args+=(--label-filter "${GINKGO_LABEL_FILTER}")
+  fi
+  go run github.com/onsi/ginkgo/v2/ginkgo "${ginkgo_args[@]}" integration
 popd
 
 
