@@ -98,6 +98,22 @@ func init() { //nolint:gochecknoinits
 			}
 		})
 
+		It("enables systemd job selection only on Resolute", func() {
+			if runtime.GOOS == "windows" {
+				Skip("systemd job selection is Linux-only")
+			}
+			for _, codename := range []string{"resolute", "'resolute'", `"resolute"`} {
+				Expect(fileSystem.WriteFileString("/etc/os-release", "ID=ubuntu\nVERSION_CODENAME="+codename+"\n")).To(Succeed())
+				resoluteProvider := NewProvider(platform, client, logger, dirProvider, handler)
+				actual, err := resoluteProvider.Get("monit")
+				Expect(err).NotTo(HaveOccurred())
+				_, supported := actual.(interface {
+					ConfigureBPMJob(string, int, string, []string) error
+				})
+				Expect(supported).To(BeTrue(), "VERSION_CODENAME=%s", codename)
+			}
+		})
+
 		It("provides a dummy job supervisor", func() {
 			actualSupervisor, err := provider.Get("dummy")
 			Expect(err).ToNot(HaveOccurred())
