@@ -1,0 +1,14 @@
+---
+name: web
+schema_version: "2.0"
+supervisor: bpm
+starts_after: [db]
+templates:
+  bpm.yml: config/bpm.yml
+  proc.sh: bin/proc
+  ready.sh: bin/ready
+  drain.sh: bin/drain
+  pre-start.sh: bin/pre-start
+  post-start.sh: bin/post-start
+packages: []
+properties: {}

@@ -1,0 +1,5 @@
+check process legacy
+  with pidfile /var/vcap/sys/run/bpm/legacy/legacy.pid
+  start program "/var/vcap/jobs/bpm/bin/bpm start legacy"
+  stop program "/var/vcap/jobs/bpm/bin/bpm stop legacy"
+  group vcap
