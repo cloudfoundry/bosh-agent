@@ -521,6 +521,21 @@ func (s *systemdJobSupervisor) Unmonitor() error {
 	return UnmonitorSystemdUnits(s.fs, s.runner, s.units())
 }
 
+// Status aggregates the units' observed state (one batched systemctl show).
+// Per unit (Processes uses the same mapping):
+//
+//	observed                                              process
+//	NRestarts grew since the last query                   failing
+//	activating, first attempt; inactive with start queued starting
+//	active                                                running
+//	inactive with Director stop intent                    stopped
+//	inactive without stop intent (exit during drain)      failing
+//	auto-restart, retrying, deactivating, failed, other   failing
+//
+// Instance: query failed or a unit missing from the reply is failing; any
+// failing unit is failing; then any starting is starting; all stopped is
+// stopped; some inactive is failing; else running. No units: unknown until
+// jobs are configured, running once the committed spec has none.
 func (s *systemdJobSupervisor) Status() string {
 	s.mu.Lock()
 	recoveryFailed := s.recoveryFailed
