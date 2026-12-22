@@ -20,10 +20,13 @@ type ApplySpec struct {
 
 // Blob is a reference to a named and versioned object, with an archive uploaded to the blobstore.
 type Blob struct {
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	SHA1        string `json:"sha1"`
-	BlobstoreID string `json:"blobstore_id"`
+	Name          string   `json:"name"`
+	Version       string   `json:"version"`
+	SHA1          string   `json:"sha1"`
+	BlobstoreID   string   `json:"blobstore_id"`
+	Supervisor    string   `json:"supervisor,omitempty"`
+	SchemaVersion string   `json:"schema_version,omitempty"`
+	StartsAfter   []string `json:"starts_after,omitempty"`
 }
 
 // Job is a description of an instance, and the 'jobs' running on it.

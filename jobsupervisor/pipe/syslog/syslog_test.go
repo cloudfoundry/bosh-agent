@@ -403,7 +403,8 @@ func TestConcurrentReconnect(t *testing.T) {
 			defer wg.Done()
 			w, err := Dial(tcpNetwork, addr, LOG_USER|LOG_ERR, "tag")
 			if err != nil {
-				t.Fatalf("syslog.Dial() failed: %v", err) //nolint:govet,staticcheck
+				t.Errorf("syslog.Dial() failed: %v", err)
+				return
 			}
 			defer w.Close() //nolint:errcheck
 			for i := 0; i < M; i++ {

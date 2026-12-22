@@ -2,11 +2,13 @@ package applier_test
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/cloudfoundry/bosh-utils/logger/loggerfakes"
 	boshuuid "github.com/cloudfoundry/bosh-utils/uuid"
 	"github.com/stretchr/testify/assert"
 
@@ -37,6 +39,28 @@ func (d *FakeLogRotateDelegate) SetupLogrotate(groupName, basePath, size string)
 	return d.SetupLogrotateErr
 }
 
+// systemdCapableSupervisor is a supervisor that can run supervisor: bpm jobs
+// under systemd, as on a supported platform.
+type systemdCapableSupervisor struct {
+	*fakejobsuper.FakeJobSupervisor
+}
+
+func (systemdCapableSupervisor) ConfigureBPMJob(string, int, string, []string) error { return nil }
+
+// unitWritingSupervisor records the RecoverBPMJobs calls a systemd-capable supervisor receives.
+type unitWritingSupervisor struct {
+	systemdCapableSupervisor
+	recovered  [][]models.Job
+	deferStart []bool
+	err        error
+}
+
+func (s *unitWritingSupervisor) RecoverBPMJobs(jobs []models.Job, deferStart bool) error {
+	s.recovered = append(s.recovered, jobs)
+	s.deferStart = append(s.deferStart, deferStart)
+	return s.err
+}
+
 func buildJob() models.Job {
 	uuidGen := boshuuid.NewGenerator()
 	uuid, err := uuidGen.Generate()
@@ -59,9 +83,11 @@ var _ = Describe("concreteApplier", func() {
 		jobSupervisor     *fakejobsuper.FakeJobSupervisor
 		agentApplier      applier.Applier
 		settingsService   boshsettings.Service
+		logger            *loggerfakes.FakeLogger
 	)
 
 	BeforeEach(func() {
+		logger = &loggerfakes.FakeLogger{}
 		jobApplier = &fakejobs.FakeApplier{}
 		packageApplier = fakepackages.NewFakeApplier()
 		logRotateDelegate = &FakeLogRotateDelegate{}
@@ -74,6 +100,7 @@ var _ = Describe("concreteApplier", func() {
 			jobSupervisor,
 			boshdirs.NewProvider("/fake-base-dir"),
 			settingsService.GetSettings(),
+			logger,
 		)
 	})
 
@@ -180,6 +207,73 @@ var _ = Describe("concreteApplier", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			Expect(jobSupervisor.RemovedAllJobs).To(BeTrue())
+		})
+
+		Context("when a starts_after cycle remains among systemd jobs", func() {
+			cycle := []models.Job{
+				{Name: "a", SchemaVersion: "2.0", Supervisor: "bpm", StartsAfter: []string{"b"}},
+				{Name: "b", SchemaVersion: "2.0", Supervisor: "bpm", StartsAfter: []string{"a"}},
+			}
+
+			It("fails before removing or applying any job", func() {
+				agentApplier = applier.NewConcreteApplier(jobApplier, packageApplier, logRotateDelegate,
+					systemdCapableSupervisor{jobSupervisor}, boshdirs.NewProvider("/fake-base-dir"), settingsService.GetSettings(), logger)
+
+				err := agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: cycle})
+				Expect(err).To(MatchError(ContainSubstring("starts_after cycle: a -> b -> a")))
+				Expect(jobSupervisor.RemovedAllJobs).To(BeFalse())
+				Expect(jobApplier.ApplyCallCount()).To(Equal(0))
+			})
+
+			It("ignores starts_after on platforms without systemd jobs, where every job uses Monit", func() {
+				Expect(agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: cycle})).To(Succeed())
+			})
+		})
+
+		Context("when a bpm job starts_after a job supervised by Monit", func() {
+			jobs := []models.Job{
+				{Name: "web", SchemaVersion: "2.0", Supervisor: "bpm", StartsAfter: []string{"db", "absent"}},
+				{Name: "db", SchemaVersion: "2.0", Supervisor: "monit"},
+			}
+
+			It("warns naming both jobs, and stays silent about absent jobs", func() {
+				agentApplier = applier.NewConcreteApplier(jobApplier, packageApplier, logRotateDelegate,
+					systemdCapableSupervisor{jobSupervisor}, boshdirs.NewProvider("/fake-base-dir"), settingsService.GetSettings(), logger)
+
+				Expect(agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: jobs})).To(Succeed())
+
+				Expect(logger.WarnCallCount()).To(Equal(1))
+				_, message, args := logger.WarnArgsForCall(0)
+				Expect(fmt.Sprintf(message, args...)).To(Equal("job web starts_after db, but db is not supervised by bpm on this VM; the ordering is ignored"))
+			})
+		})
+
+		Context("when the supervisor runs bpm jobs under systemd", func() {
+			var supervisor *unitWritingSupervisor
+			jobs := []models.Job{
+				{Name: "web", SchemaVersion: "2.0", Supervisor: "bpm"},
+				{Name: "legacy"},
+			}
+
+			BeforeEach(func() {
+				supervisor = &unitWritingSupervisor{systemdCapableSupervisor: systemdCapableSupervisor{jobSupervisor}}
+				agentApplier = applier.NewConcreteApplier(jobApplier, packageApplier, logRotateDelegate,
+					supervisor, boshdirs.NewProvider("/fake-base-dir"), settingsService.GetSettings(), logger)
+			})
+
+			It("writes the units of the applied jobs without starting them, so a pre-start script can control its own job", func() {
+				Expect(agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: jobs})).To(Succeed())
+
+				Expect(supervisor.recovered).To(Equal([][]models.Job{jobs}))
+				Expect(supervisor.deferStart).To(Equal([]bool{true}))
+			})
+
+			It("fails the apply when the units cannot be written", func() {
+				supervisor.err = errors.New("fake-unit-error")
+
+				err := agentApplier.Apply(&fakeas.FakeApplySpec{JobResults: jobs})
+				Expect(err).To(MatchError(ContainSubstring("fake-unit-error")))
+			})
 		})
 
 		It("removes all previous jobs from job supervisor before starting to apply jobs", func() {
