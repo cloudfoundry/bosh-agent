@@ -10,6 +10,8 @@ inputs:
 - name: agent-info
 - name: bosh-agent
 - name: bosh-agent-ci
+- name: bpm-bin
+  optional: true
 
 params:
   BOSH_CA_CERT:
@@ -21,6 +23,7 @@ params:
   JUMPBOX_USERNAME:
   JUMPBOX_IP:
   GOOS: linux
+  GINKGO_LABEL_FILTER:
 
 run:
   path: bosh-agent-ci/ci/tasks/test-integration.sh
