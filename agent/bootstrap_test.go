@@ -1107,7 +1107,7 @@ var _ = Describe("bootstrap", func() {
 
 				compressor := boshcmd.NewTarballCompressor(runner, fs)
 				copier := boshcmd.NewGenericCpCopier(fs, logger)
-				logsTarProvider := boshlogstarprovider.NewLogsTarProvider(compressor, copier, dirProvider)
+				logsTarProvider := boshlogstarprovider.NewLogsTarProvider(compressor, copier, dirProvider, fs, runner)
 
 				sigarCollector := boshsigar.NewSigarStatsCollector(&sigar.ConcreteSigar{})
 

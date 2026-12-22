@@ -50,10 +50,11 @@ type systemdJobSupervisor struct {
 	// so the apply step's Reload leaves the installed units alone.
 	awaitingJobs bool
 	firstTryPoll time.Duration
+	vitals       *systemdVitals
 }
 
 func NewSystemdJobSupervisor(fs boshsys.FileSystem, runner systemctl, logger boshlog.Logger, dirProvider boshdir.Provider) JobSupervisor {
-	return &systemdJobSupervisor{fs: fs, runner: runner, logger: logger, dirProvider: dirProvider, jobs: make(map[string]bpmJobRegistration), statusRestarts: make(map[string]string), processRestarts: make(map[string]string), firstTryPoll: 500 * time.Millisecond}
+	return &systemdJobSupervisor{fs: fs, runner: runner, logger: logger, dirProvider: dirProvider, jobs: make(map[string]bpmJobRegistration), statusRestarts: make(map[string]string), processRestarts: make(map[string]string), firstTryPoll: 500 * time.Millisecond, vitals: newSystemdVitals(fs)}
 }
 
 func (s *systemdJobSupervisor) ConfigureBPMJob(jobName string, _ int, configPath string, startsAfter []string) error {
@@ -521,6 +522,21 @@ func (s *systemdJobSupervisor) Unmonitor() error {
 	return UnmonitorSystemdUnits(s.fs, s.runner, s.units())
 }
 
+// Status aggregates the units' observed state (one batched systemctl show).
+// Per unit (Processes uses the same mapping):
+//
+//	observed                                              process
+//	NRestarts grew since the last query                   failing
+//	activating, first attempt; inactive with start queued starting
+//	active                                                running
+//	inactive with Director stop intent                    stopped
+//	inactive without stop intent (exit during drain)      failing
+//	auto-restart, retrying, deactivating, failed, other   failing
+//
+// Instance: query failed or a unit missing from the reply is failing; any
+// failing unit is failing; then any starting is starting; all stopped is
+// stopped; some inactive is failing; else running. No units: unknown until
+// jobs are configured, running once the committed spec has none.
 func (s *systemdJobSupervisor) Status() string {
 	s.mu.Lock()
 	recoveryFailed := s.recoveryFailed
@@ -587,6 +603,13 @@ func (s *systemdJobSupervisor) Processes() ([]Process, error) {
 	}
 	s.observeRestarts(states, s.processRestarts)
 	var result []Process
+	mainPIDs := map[string]int{}
+	for unit, state := range states {
+		if state.active == "active" && !state.restarted {
+			mainPIDs[unit] = state.mainPID
+		}
+	}
+	vitals := s.vitals.collect(mainPIDs)
 	for _, unit := range s.units() {
 		state, found := states[unit]
 		if !found {
@@ -602,13 +625,16 @@ func (s *systemdJobSupervisor) Processes() ([]Process, error) {
 		} else if state.active == "inactive" && s.fs.FileExists(s.stopIntentPath()) {
 			processState = "stopped"
 		}
-		result = append(result, Process{Name: s.identity(unit), State: processState})
+		process := Process{Name: s.identity(unit), State: processState}
+		if processState == "running" {
+			process.Uptime, process.Memory, process.CPU = vitals[unit].Uptime, vitals[unit].Memory, vitals[unit].CPU
+		}
+		result = append(result, process)
 	}
 	return result, nil
 }
 
-func (s *systemdJobSupervisor) MonitorJobFailures(_ JobFailureHandler) error { return nil }
-func (s *systemdJobSupervisor) HealthRecorder(string)                        {}
+func (s *systemdJobSupervisor) HealthRecorder(string) {}
 
 // RemoveAllJobs forgets the configured jobs without stopping their units or
 // removing their files, as the Monit supervisor's RemoveAllJobs leaves
@@ -626,6 +652,7 @@ func (s *systemdJobSupervisor) RemoveAllJobs() error {
 
 type systemdUnitState struct {
 	active, sub, job, jobType, restarts string
+	mainPID                             int
 	restarted                           bool
 }
 
@@ -644,7 +671,7 @@ func (s *systemdJobSupervisor) unitStates() (map[string]systemdUnitState, error)
 	if len(units) == 0 {
 		return result, nil
 	}
-	args := []string{"show", "-p", "Id", "-p", "ActiveState", "-p", "SubState", "-p", "Job", "-p", "NRestarts"}
+	args := []string{"show", "-p", "Id", "-p", "ActiveState", "-p", "SubState", "-p", "Job", "-p", "NRestarts", "-p", "MainPID"}
 	args = append(args, units...)
 	stdout, _, _, err := s.runner.RunCommand("systemctl", args...)
 	if err != nil {
@@ -675,6 +702,10 @@ func (s *systemdJobSupervisor) unitStates() (map[string]systemdUnitState, error)
 		case "NRestarts":
 			state := result[current]
 			state.restarts = value
+			result[current] = state
+		case "MainPID":
+			state := result[current]
+			state.mainPID, _ = strconv.Atoi(value) //nolint:errcheck
 			result[current] = state
 		}
 	}

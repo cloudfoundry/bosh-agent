@@ -9,6 +9,7 @@ import (
 	boshdirs "github.com/cloudfoundry/bosh-agent/v2/settings/directories"
 
 	fakecmd "github.com/cloudfoundry/bosh-utils/fileutil/fakes"
+	fakesys "github.com/cloudfoundry/bosh-utils/system/fakes"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -28,7 +29,7 @@ var _ = Describe("LogsTarProvider", func() {
 		dirProvider = boshdirs.NewProvider("/fake/dir")
 		copier = fakecmd.NewFakeCopier()
 
-		provider = NewLogsTarProvider(compressor, copier, dirProvider)
+		provider = NewLogsTarProvider(compressor, copier, dirProvider, fakesys.NewFakeFileSystem(), fakesys.NewFakeCmdRunner())
 	})
 
 	Describe("Get", func() {

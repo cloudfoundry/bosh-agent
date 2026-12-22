@@ -4,7 +4,9 @@ package jobsupervisor_test
 
 import (
 	"testing"
+	"time"
 
+	boshalert "github.com/cloudfoundry/bosh-agent/v2/agent/alert"
 	"github.com/cloudfoundry/bosh-agent/v2/agent/applier/models"
 
 	"github.com/cloudfoundry/bosh-agent/v2/jobsupervisor"
@@ -118,5 +120,100 @@ func TestCompositeSupervisorStartsOnlyMonitJobsAfterReboot(t *testing.T) {
 				t.Fatalf("monit job starts = %d (want %d), monit.Start=%v, systemd.Start=%v", monit.monitJobStarts, test.want, monit.Started, systemd.Started)
 			}
 		})
+	}
+}
+
+// An apply removes every job from memory before the next start configures
+// them again. On a Director-stopped instance the empty set in between must
+// read stopped, as Monit reports from its marker, never running.
+func TestDirectorStoppedInstanceWithRemovedJobsIsNotHealthy(t *testing.T) {
+	for _, marker := range []string{"/var/vcap/monit/stopped", "/var/vcap/data/bosh-agent/systemd-stopped"} {
+		t.Run(marker, func(t *testing.T) {
+			fs := fakesys.NewFakeFileSystem()
+			monit := fakes.NewFakeJobSupervisor()
+			systemd := fakes.NewFakeJobSupervisor()
+			monit.StatusStatus, systemd.StatusStatus = "stopped", "stopped"
+			composite := jobsupervisor.NewCompositeJobSupervisor(monit, systemd, boshlog.NewLogger(boshlog.LevelNone))
+			wrapper := jobsupervisor.NewWrapperJobSupervisor(composite, fs, boshdir.NewProvider("/var/vcap"), boshlog.NewLogger(boshlog.LevelNone))
+			recoverer := wrapper.(interface {
+				RecoverBPMJobs([]models.Job, bool) error
+			})
+			if err := recoverer.RecoverBPMJobs([]models.Job{{Name: "legacy"}, {Name: "api", SchemaVersion: "2.0", Supervisor: "bpm"}}, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := fs.WriteFileString(marker, "stopped"); err != nil {
+				t.Fatal(err)
+			}
+			if got := wrapper.Status(); got != "stopped" {
+				t.Fatalf("stopped instance = %q", got)
+			}
+			if err := wrapper.RemoveAllJobs(); err != nil {
+				t.Fatal(err)
+			}
+			if got := wrapper.Status(); got != "stopped" {
+				t.Fatalf("Director-stopped instance with jobs removed by apply = %q, want stopped", got)
+			}
+			if err := fs.RemoveAll(marker); err != nil {
+				t.Fatal(err)
+			}
+			if got := wrapper.Status(); got != "running" {
+				t.Fatalf("configured instance with no jobs and no stop = %q, want running", got)
+			}
+		})
+	}
+}
+
+// blockingMonitor stands in for Monit's SMTP alert server, which serves until
+// the agent exits.
+type blockingMonitor struct {
+	*fakes.FakeJobSupervisor
+	release chan struct{}
+}
+
+func (m *blockingMonitor) MonitorJobFailures(handler jobsupervisor.JobFailureHandler) error {
+	if err := m.FakeJobSupervisor.MonitorJobFailures(handler); err != nil {
+		return err
+	}
+	<-m.release
+	return nil
+}
+
+// The agent calls MonitorJobFailures once, at startup, before any job may be
+// configured (fresh VM). Both monitors must run for the agent's lifetime, and
+// Monit's blocking server must not keep systemd's from running.
+func TestCompositeSupervisorMonitorsMonitAndSystemdFailuresSideBySide(t *testing.T) {
+	monit := &blockingMonitor{FakeJobSupervisor: fakes.NewFakeJobSupervisor(), release: make(chan struct{})}
+	systemd := fakes.NewFakeJobSupervisor()
+	monit.JobFailureAlert = &boshalert.MonitAlert{Service: "legacy"}
+	systemd.JobFailureAlert = &boshalert.MonitAlert{Service: "api/web"}
+	composite := jobsupervisor.NewCompositeJobSupervisor(monit, systemd, boshlog.NewLogger(boshlog.LevelNone))
+
+	alerts := make(chan string, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- composite.MonitorJobFailures(func(alert boshalert.MonitAlert) error {
+			alerts <- alert.Service
+			return nil
+		})
+	}()
+	got := map[string]bool{}
+	for len(got) < 2 {
+		select {
+		case service := <-alerts:
+			got[service] = true
+		case err := <-done:
+			t.Fatalf("MonitorJobFailures returned %v before both monitors ran; alerts %v", err, got)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("alerts from both supervisors not delivered on a fresh VM: %v", got)
+		}
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("MonitorJobFailures returned %v while Monit's server still serves", err)
+	default:
+	}
+	close(monit.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
