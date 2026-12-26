@@ -112,6 +112,20 @@ func init() { //nolint:funlen,gochecknoinits
 				Expect(message).To(Equal([]byte(`{"value":"expected value"}`)))
 			})
 
+			It("keeps trying to connect after NATS rejects the Agent", func() {
+				err := handler.Start(func(req boshhandler.Request) (res boshhandler.Response) { return })
+				Expect(err).NotTo(HaveOccurred())
+				defer handler.Stop()
+
+				options := nats.Options{}
+				for _, option := range connectorOptionsArg {
+					Expect(option(&options)).To(Succeed())
+				}
+
+				Expect(options.IgnoreAuthErrorAbort).To(BeTrue())
+				Expect(options.MaxReconnect).To(Equal(-1))
+			})
+
 			It("cleans up ip-mac address cache for nats configured with ip address", func() {
 				err := handler.Start(func(req boshhandler.Request) (resp boshhandler.Response) {
 					return nil
