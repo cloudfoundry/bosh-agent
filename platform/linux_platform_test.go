@@ -2108,6 +2108,17 @@ Number  Start   End     Size    File system  Name             Flags
 				Expect(size).To(Equal("100m"))
 			})
 
+			It("makes the jobs mount private, so that no container mount stays on the host", func() {
+				Expect(platform.SetupDataDir(boshsettings.JobDir{TmpFS: true}, boshsettings.RunDir{})).To(Succeed())
+				Expect(cmdRunner.RunCommands).To(ContainElement([]string{"mount", "--make-private", "/fake-dir/data/jobs"}))
+			})
+
+			It("returns an error if making the jobs mount private fails", func() {
+				cmdRunner.AddCmdResult("mount --make-private /fake-dir/data/jobs", fakesys.FakeCmdResult{Error: errors.New("fake-private-error")})
+				err := platform.SetupDataDir(boshsettings.JobDir{TmpFS: true}, boshsettings.RunDir{})
+				Expect(err).To(MatchError("Making jobs dir mount private: fake-private-error"))
+			})
+
 			It("can use a non-default value", func() {
 				err := platform.SetupDataDir(boshsettings.JobDir{
 					TmpFS:     true,
