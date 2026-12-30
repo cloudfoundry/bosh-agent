@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         env:
           GOARCH: ${{ matrix.goarch != 'native' && matrix.goarch || '' }}
       - name: build
