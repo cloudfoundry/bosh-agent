@@ -227,6 +227,49 @@ var _ = Describe("settingsService", func() {
 				})
 			})
 
+			Context("when an earlier Agent process saved the settings on tmpfs", func() {
+				BeforeEach(func() {
+					fakePlatformSettingsGetter.GetAgentSettingsPathStub = func(tmpfs bool) string {
+						if tmpfs {
+							return "/tmpfs/settings.json"
+						}
+						return "/setting/path.json"
+					}
+					fakePlatformSettingsGetter.GetUpdateSettingsPathStub = func(tmpfs bool) string {
+						if tmpfs {
+							return "/tmpfs/update_settings.json"
+						}
+						return "/setting/update_settings.json"
+					}
+
+					err := fs.WriteFileString("/tmpfs/settings.json", `{
+						"agent_id": "some-agent-id",
+						"env": {"bosh": {"agent": {"settings": {"tmpfs": true}}}}
+					}`)
+					Expect(err).NotTo(HaveOccurred())
+					err = fs.WriteFileString("/tmpfs/update_settings.json", `{"trusted_certs": "a trusted cert"}`)
+					Expect(err).NotTo(HaveOccurred())
+				})
+
+				It("reads the settings and the update settings from tmpfs", func() {
+					Expect(service.LoadSettings()).To(Succeed())
+
+					settings := service.GetSettings()
+					Expect(settings.AgentID).To(Equal("some-agent-id"))
+					Expect(settings.TmpFSEnabled()).To(BeTrue())
+					Expect(settings.UpdateSettings.TrustedCerts).To(Equal("a trusted cert"))
+					Expect(fs.FileExists("/setting/path.json")).To(BeFalse())
+				})
+
+				It("prefers a settings file on disk", func() {
+					err := fs.WriteFileString("/setting/path.json", `{"agent_id": "on-disk"}`)
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(service.LoadSettings()).To(Succeed())
+					Expect(service.GetSettings().AgentID).To(Equal("on-disk"))
+				})
+			})
+
 			Context("when no settings file exists", func() {
 				It("returns any error from the fetcher", func() {
 					err := service.LoadSettings()

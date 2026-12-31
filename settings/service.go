@@ -86,20 +86,9 @@ func (s *settingsService) LoadSettings() error {
 	if fetchErr != nil {
 		s.logger.Error(settingsServiceLogTag, "Failed loading settings via fetcher: %v", fetchErr)
 
-		opts := boshsys.ReadOpts{Quiet: true}
-		existingSettingsJSON, readError := s.fs.ReadFileWithOpts(s.getSettingsPath(), opts)
-		if readError != nil {
-			s.logger.Error(settingsServiceLogTag, "Failed reading settings from file %s", readError.Error())
-			return bosherr.WrapError(fetchErr, "Invoking settings fetcher")
-		}
-
-		s.logger.Debug(settingsServiceLogTag, "Successfully read settings from file")
-
-		cachedSettings := Settings{}
-
-		err := json.Unmarshal(existingSettingsJSON, &cachedSettings)
+		cachedSettings, err := s.readCachedSettings()
 		if err != nil {
-			s.logger.Error(settingsServiceLogTag, "Failed unmarshalling settings from file %s", err.Error())
+			s.logger.Error(settingsServiceLogTag, err.Error())
 			return bosherr.WrapError(fetchErr, "Invoking settings fetcher")
 		}
 
@@ -146,6 +135,35 @@ func (s *settingsService) LoadSettings() error {
 	}
 
 	return nil
+}
+
+// A new Agent process does not know if its settings are on tmpfs, so it also looks there.
+// A reboot empties tmpfs, so settings found there are from the current boot.
+func (s *settingsService) readCachedSettings() (Settings, error) {
+	paths := []string{s.getSettingsPath()}
+	if tmpfsPath := s.platform.GetAgentSettingsPath(true); tmpfsPath != paths[0] {
+		paths = append(paths, tmpfsPath)
+	}
+
+	var lastErr error
+	for _, path := range paths {
+		contents, err := s.fs.ReadFileWithOpts(path, boshsys.ReadOpts{Quiet: true})
+		if err != nil {
+			lastErr = bosherr.WrapErrorf(err, "Reading settings from file %s", path)
+			continue
+		}
+
+		cachedSettings := Settings{}
+		if err := json.Unmarshal(contents, &cachedSettings); err != nil {
+			lastErr = bosherr.WrapErrorf(err, "Unmarshalling settings from file %s", path)
+			continue
+		}
+
+		s.logger.Debug(settingsServiceLogTag, "Successfully read settings from file %s", path)
+		return cachedSettings, nil
+	}
+
+	return Settings{}, lastErr
 }
 
 func (s *settingsService) GetAllPersistentDiskSettings() (map[string]DiskSettings, error) {
