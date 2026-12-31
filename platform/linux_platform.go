@@ -973,6 +973,11 @@ func (p linux) SetupDataDir(jobConfig boshsettings.JobDir, runConfig boshsetting
 		if err = p.diskManager.GetMounter().MountTmpfs(jobsDir, size); err != nil {
 			return err
 		}
+		// A bpm container can bind a folder of its own job. On a shared mount that bind reaches the host and
+		// outlives the container, and the Agent cannot remove the old job.
+		if _, _, _, err = p.cmdRunner.RunCommand("mount", "--make-private", jobsDir); err != nil {
+			return bosherr.WrapError(err, "Making jobs dir mount private")
+		}
 		if err = p.diskManager.GetMounter().MountTmpfs(sensitiveDir, size); err != nil {
 			return err
 		}
