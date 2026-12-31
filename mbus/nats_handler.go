@@ -191,6 +191,8 @@ func (h *natsHandler) Start(handlerFunc boshhandler.Func) error {
 			return reconnectDelay
 		}),
 		nats.MaxReconnects(-1),
+		// A recreated Director starts NATS before NATS has its user list, so a rejection can be temporary.
+		nats.IgnoreAuthErrorAbort(),
 		nats.Secure(connectionInfo.TLSConfig),
 	}
 
