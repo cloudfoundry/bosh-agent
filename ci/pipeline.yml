@@ -369,6 +369,11 @@ jobs:
           - get: bosh-agent-ci
             tags: [ arm64 ]
           - get: ubuntu-image
+            # ubuntu:noble is multi-arch and shared with the amd64 job; without a
+            # platform the fetch can reuse the cached amd64 image.
+            params:
+              platform:
+                architecture: arm64
             tags: [ arm64 ]
           - get: bosh-cli-github-release
             resource: bosh-cli
@@ -406,6 +411,9 @@ jobs:
             type: registry-image
             source:
               repository: concourse/oci-build-task
+            params:
+              platform:
+                architecture: arm64
           inputs:
             - name: bosh-agent-ci
             - name: docker-build-args
